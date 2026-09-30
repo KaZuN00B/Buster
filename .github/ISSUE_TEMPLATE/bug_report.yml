@@ -1,0 +1,45 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not paste private file names or paths.
+  - type: input
+    id: version
+    attributes:
+      label: Buster version
+      description: Shown in the installer name or the release you downloaded, for example 0.1.0.
+    validations: { required: true }
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11 23H2 (x64)
+    validations: { required: true }
+  - type: dropdown
+    id: elevated
+    attributes:
+      label: Was Buster running as administrator?
+      options: ["Yes", "No", "Not sure"]
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead. Include the query you typed if relevant.
+    validations: { required: true }
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start Buster as administrator
+        2. Type ...
+        3. ...
+  - type: textarea
+    id: env
+    attributes:
+      label: Volumes and scale
+      description: Drive types (NTFS fixed, BitLocker, VHD) and roughly how many files are indexed (shown in the status bar).

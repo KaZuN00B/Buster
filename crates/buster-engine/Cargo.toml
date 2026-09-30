@@ -1,0 +1,14 @@
+[package]
+name = "buster-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Buster engine: volume scan orchestration, live watchers, status, search sessions"
+
+[dependencies]
+buster-core = { path = "../buster-core" }
+buster-ntfs = { path = "../buster-ntfs" }
+serde = { version = "1", features = ["derive"] }

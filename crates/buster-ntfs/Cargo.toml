@@ -1,0 +1,17 @@
+[package]
+name = "buster-ntfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Buster NTFS backend: MFT scan, USN journal watcher, privilege detection (Windows only)"
+
+[dependencies]
+buster-core = { path = "../buster-core" }
+rayon = "1"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO",
+  "Win32_System_Threading",
+] }

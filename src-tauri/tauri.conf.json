@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Buster",
+  "version": "0.1.0",
+  "identifier": "com.buster.app",
+  "build": {
+    "frontendDist": "../ui/out",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Buster",
+        "width": 1040,
+        "height": 700,
+        "minWidth": 640,
+        "minHeight": 420,
+        "center": true,
+        "transparent": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://bthumb.localhost https://bthumb.localhost bthumb:; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "Buster",
+    "shortDescription": "Buster, instant file search",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine",
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico"
+      },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    },
+    "copyright": "Copyright (c) 2026 KaZuN00B. MIT License.",
+    "category": "Utility",
+    "homepage": "https://github.com/KaZuN00B/Buster",
+    "longDescription": "Buster is an instant file search for Windows. It reads the NTFS master file table directly and stays current from the USN journal."
+  }
+}

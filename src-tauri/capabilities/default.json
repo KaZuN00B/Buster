@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal: the frontend may use its own commands and listen to events. No fs, shell, http or dialog plugins are exposed.",
+  "windows": ["main"],
+  "permissions": ["core:event:default", "core:app:default"]
+}

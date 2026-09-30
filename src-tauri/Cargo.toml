@@ -1,0 +1,31 @@
+[package]
+name = "buster-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Buster, instant file search"
+default-run = "buster"
+
+[[bin]]
+name = "buster"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+buster-engine = { path = "../crates/buster-engine" }
+buster-ntfs = { path = "../crates/buster-ntfs" }
+buster-thumb = { path = "../crates/buster-thumb" }
+window-vibrancy = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]

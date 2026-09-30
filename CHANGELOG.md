@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-10-01
+
+First public preview.
+
+### Added
+- NTFS master file table scan with parallel reads and parsing, including attribute lists, hard links and Win32/DOS name handling.
+- USN change journal watcher with create, rename, delete and size updates, automatic journal creation, and re-baselining when the journal is reset or deleted.
+- In-memory index (struct-of-arrays, name arena, SIMD substring search, sorted-name prefix search) with a lock-free overlay for live updates, about 104 bytes per file.
+- Multi-term search with path terms (`users\ .png`; path-only queries use a per-directory precheck instead of rebuilding every path) and type filters: Photos, Videos, Audio, PDF, Word, Excel, PowerPoint, Text and code, Archives, Apps, Folders.
+- Windows shell thumbnails for photos, videos and PDFs with icon fallback, served through a `bthumb://` protocol with a worker pool and LRU cache.
+- Explorer-style scaling with Ctrl + mouse wheel, pinch, or Ctrl + plus / minus / zero; details list and thumbnail grid; preview pane; sorting.
+- First-run indexing screen, administrator elevation screen with restart button, tray icon, light and dark themes.
+- NSIS installer (per-machine, unsigned).
+
+### Known limitations
+- Binaries are unsigned (SmartScreen warning).
+- The app embeds the indexer and must run elevated; no background service yet.
+- The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
+- NTFS fixed drives only.
+
+[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/KaZuN00B/Buster/releases/tag/v0.1.0

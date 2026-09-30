@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/buster-core", "crates/buster-ntfs", "crates/buster-engine", "crates/buster-thumb", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["KaZuN00B"]
+repository = "https://github.com/KaZuN00B/Buster"
+homepage = "https://github.com/KaZuN00B/Buster"
+readme = "README.md"
+
+# Low-memory friendly: this machine's commit limit is small (rustc OOM'd on the `windows` crate with thin LTO).
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 8
+debug = 0
+panic = "abort"
