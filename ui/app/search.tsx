@@ -10,7 +10,6 @@ import { MOCK } from '../lib/mock';
 import { KindIcon, GridView, ListView } from './view';
 import { KineticHeading } from './screens';
 
-const TIPS = ['report pdf', '.docx', 'users\\ .png', 'notepad.exe'];
 
 const FILTERS = [
   { id: 'folders', label: 'Folders', icon: Folder, kinds: [KIND.folder] },
@@ -83,6 +82,7 @@ export function SearchScreen({ status }: { status: Status }) {
   const pages = useRef(new Map<number, Row[]>());
   const inflight = useRef(new Set<number>());
   const reqId = useRef(0);
+  const counts = useRef(new Map<number, number>());
   const seqRef = useRef(0);
   const samples = useRef<number[]>([]);
   const latest = useRef({ query, sort, desc, mask });
@@ -94,14 +94,6 @@ export function SearchScreen({ status }: { status: Status }) {
 
   const run = useCallback(async (q: string, s: SortKey, d: boolean, m: number, t0: number, live = false) => {
     const id = ++reqId.current;
-    if (!q.trim() && m === 0) {
-      pages.current = new Map();
-      inflight.current.clear();
-      seqRef.current = 0;
-      setReply(null);
-      setTotal(null);
-      return;
-    }
     try {
       const r = await api.search(q, m, s, d);
       if (id !== reqId.current) return; // a newer keystroke superseded this search
@@ -109,7 +101,7 @@ export function SearchScreen({ status }: { status: Status }) {
       inflight.current.clear();
       seqRef.current = r.seq;
       setReply(r);
-      setTotal(r.complete ? r.known : null);
+      setTotal(r.complete ? r.known : (counts.current.get(r.seq) ?? null));
       if (live) return; // background refresh from the journal: keep selection, skip latency sampling
       setSel(-1);
       requestAnimationFrame(() =>
@@ -130,12 +122,23 @@ export function SearchScreen({ status }: { status: Status }) {
 
   useEffect(() => {
     const subs = [
-      on.count(({ seq, total }) => seq === seqRef.current && setTotal(total)),
+      on.count(({ seq, total }) => {
+        // a fast count can arrive before the search reply that names its seq: stash it, the reply picks it up
+        counts.current.set(seq, total);
+        if (counts.current.size > 8) counts.current.delete(counts.current.keys().next().value as number);
+        if (seq === seqRef.current) setTotal(total);
+      }),
       on.indexChanged(() => {
         const c = latest.current;
-        if (c.query.trim() || c.mask) run(c.query, c.sort, c.desc, c.mask, performance.now(), true);
+        void run(c.query, c.sort, c.desc, c.mask, performance.now(), true);
       }),
     ];
+    // On start, list everything (name order, like a file manager) instead of an empty box. Listeners are
+    // registered first so the exact total of this first search is not missed.
+    void Promise.all(subs).then(() => {
+      const p = loadPrefs();
+      void run('', p.sort, p.desc, maskOf(p.filters), performance.now());
+    });
     return () => subs.forEach((p) => p.then((u) => u()));
   }, [run]);
 
@@ -297,7 +300,7 @@ export function SearchScreen({ status }: { status: Status }) {
         </div>
         <div className="controls">
           <select className="select" value={sort} onChange={(e) => setSort(e.target.value as SortKey, desc)} aria-label="Sort by">
-            <option value="none">Sort: Index order</option>
+            <option value="none">Sort: Default</option>
             <option value="name">Sort: Name</option>
             <option value="path">Sort: Path</option>
             <option value="size">Sort: Size</option>
@@ -336,15 +339,8 @@ export function SearchScreen({ status }: { status: Status }) {
             {!reply ? (
               <div className="empty">
                 <div>
-                  <KineticHeading as="h2" text="Find anything, instantly" />
+                  <KineticHeading as="h2" text="Loading your files" />
                   <p>Type to search by name, or pick a type above. Separate words to require all of them; use \ to match the path.</p>
-                  <div className="tips">
-                    {TIPS.map((t) => (
-                      <button key={t} className="chip" onClick={() => onQuery(t)}>
-                        {t}
-                      </button>
-                    ))}
-                  </div>
                 </div>
               </div>
             ) : count === 0 ? (

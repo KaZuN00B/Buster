@@ -73,6 +73,11 @@ impl Query {
         self.name_terms.is_empty() && self.path_terms.is_empty() && self.kinds == 0
     }
 
+    /// No text terms: the result is "everything of these kinds", which can be listed in name order without scanning.
+    pub fn is_listing(&self) -> bool {
+        self.name_terms.is_empty() && self.path_terms.is_empty()
+    }
+
     /// Longest name term drives the SIMD scan; the rest are verified per candidate.
     fn driver(&self) -> &[u8] {
         self.name_terms
@@ -354,7 +359,60 @@ impl Generation {
         out
     }
 
+    /// First `limit` records of a listing query (no text terms) in name order, ascending or descending, filtered by
+    /// kind. Walks the precomputed sorted-name permutations of base and overlay and merges them: no scan, no sort.
+    pub fn list_by_name(&self, q: &Query, desc: bool, limit: usize) -> Vec<u32> {
+        let nb = self.nb();
+        let kind_ok = |s: &Snapshot, i: u32| {
+            q.kinds == 0 || q.kinds & crate::kind::bit(s.kind[i as usize]) != 0
+        };
+        let base: Box<dyn Iterator<Item = u32> + '_> = {
+            let it = self.base.name_order().iter().copied();
+            if desc {
+                Box::new(it.rev())
+            } else {
+                Box::new(it)
+            }
+        };
+        let ov: Box<dyn Iterator<Item = u32> + '_> = {
+            let it = self.overlay.name_order().iter().copied();
+            if desc {
+                Box::new(it.rev())
+            } else {
+                Box::new(it)
+            }
+        };
+        let mut base = base
+            .filter(|&i| !self.is_dead(i) && kind_ok(&self.base, i))
+            .peekable();
+        let mut ov = ov
+            .filter(|&i| kind_ok(&self.overlay, i))
+            .map(|i| nb + i)
+            .peekable();
+        let mut out = Vec::with_capacity(limit.min(4096));
+        while out.len() < limit {
+            let take_base = match (base.peek(), ov.peek()) {
+                (None, None) => break,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (Some(&a), Some(&b)) => {
+                    let ord = self.folded_name(a).cmp(self.folded_name(b));
+                    if desc {
+                        ord.is_ge()
+                    } else {
+                        ord.is_le()
+                    }
+                }
+            };
+            out.push(if take_base { base.next() } else { ov.next() }.unwrap());
+        }
+        out
+    }
+
     pub fn search_count(&self, q: &Query) -> usize {
+        if q.is_empty() {
+            return self.len();
+        }
         let d = q.driver();
         let nb = self.nb();
         let flags = self.path_only(q).then(|| self.dir_flags(q));
@@ -602,6 +660,45 @@ mod tests {
         }
         assert_eq!(g.search_count(&Query::parse("x\\deep")), 1);
         assert_eq!(g.search_count(&Query::parse("users\\bob\\")), 4);
+    }
+
+    #[test]
+    fn listing_in_name_order_across_base_and_overlay() {
+        use crate::kind::*;
+        let idx = Index::new(base());
+        let names = |g: &Generation, m: u16, desc: bool| -> Vec<String> {
+            g.list_by_name(&Query::parse("").with_kinds(m), desc, 100)
+                .iter()
+                .map(|&i| g.name(i).to_string())
+                .collect()
+        };
+        let g = idx.load();
+        assert_eq!(
+            names(&g, 0, false),
+            vec![".", "Admin", "notes.txt", "report.pdf", "Users"]
+        );
+        assert_eq!(
+            names(&g, 0, true),
+            vec!["Users", "report.pdf", "notes.txt", "Admin", "."]
+        );
+        assert_eq!(names(&g, bit(PDF), false), vec!["report.pdf"]);
+        idx.apply(vec![
+            ((b'C', 50), vec![rec(50, 11, "Apple.txt", 0)]),
+            ((b'C', 13), vec![]),
+            ((b'C', 12), vec![rec(12, 11, "zebra.pdf", 0)]),
+        ]);
+        let g = idx.load();
+        assert_eq!(
+            names(&g, 0, false),
+            vec![".", "Admin", "Apple.txt", "Users", "zebra.pdf"]
+        );
+        assert_eq!(
+            names(&g, 0, true),
+            vec!["zebra.pdf", "Users", "Apple.txt", "Admin", "."]
+        );
+        assert_eq!(names(&g, bit(TEXT), false), vec!["Apple.txt"]);
+        assert_eq!(g.search_count(&Query::parse("")), g.len());
+        assert_eq!(g.list_by_name(&Query::parse(""), false, 2).len(), 2);
     }
 
     #[test]

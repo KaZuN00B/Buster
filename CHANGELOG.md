@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-10-01
+
+### Changed
+- Buster now opens on the full list of files and folders (name order) instead of an empty search box. Term-less queries, with or without a type filter, are answered from the precomputed name order, so they are instant at any index size.
+
+### Fixed
+- The exact result total could be lost when a search finished faster than the UI registered its listener, leaving "N+ results" on screen.
+
 ## [0.1.0] - 2026-10-01
 
 First public preview.
@@ -24,5 +32,6 @@ First public preview.
 - The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
 - NTFS fixed drives only.
 
-[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/KaZuN00B/Buster/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/KaZuN00B/Buster/releases/tag/v0.1.0

@@ -239,6 +239,8 @@ pub struct Session {
     ids: Vec<u32>,
     /// `ids` holds every match (sorted sessions, or unsorted ones that reached the end of the index).
     complete: bool,
+    /// Term-less query shown in name order via the precomputed permutation (instant at any size).
+    listing: bool,
 }
 
 fn filetime_to_unix_ms(ft: u64) -> i64 {
@@ -259,6 +261,7 @@ impl Session {
         first_page: usize,
     ) -> Session {
         let q = Query::parse(query).with_kinds(kinds);
+        let listing = q.is_listing() && matches!(key, SortKey::None | SortKey::Name);
         let mut s = Session {
             gen,
             q,
@@ -266,8 +269,9 @@ impl Session {
             desc,
             ids: Vec::new(),
             complete: false,
+            listing,
         };
-        if key == SortKey::None {
+        if key == SortKey::None || listing {
             s.fill(first_page);
         } else {
             s.ids = s.gen.search_first(&s.q, SORT_CAP);
@@ -282,7 +286,12 @@ impl Session {
             return;
         }
         let want = upto.max(self.ids.len() * 2).max(256);
-        self.ids = self.gen.search_first(&self.q, want);
+        self.ids = if self.listing {
+            self.gen
+                .list_by_name(&self.q, self.key == SortKey::Name && self.desc, want)
+        } else {
+            self.gen.search_first(&self.q, want)
+        };
         self.complete = self.ids.len() < want;
     }
 

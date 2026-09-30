@@ -49,6 +49,7 @@ The screenshots use generated sample files, not real user data.
 
 | Do this | To get this |
 |---|---|
+| Start Buster | Lists every file and folder on your NTFS drives in name order; filters and sorting apply to the list |
 | Type in the search box | Results update on every keystroke |
 | `report pdf` | Files whose names contain both `report` and `pdf` |
 | `users\ .png` | PNG files whose path contains `users\` |
@@ -56,7 +57,7 @@ The screenshots use generated sample files, not real user data.
 | Ctrl + scroll over results | Scale thumbnails, or switch to the details list |
 | Enter / double-click | Open the file |
 | Ctrl + Enter | Show the file in Explorer |
-| Esc | Clear the search |
+| Esc | Clear the search (back to the full list) |
 
 ## How it works
 

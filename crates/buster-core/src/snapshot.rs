@@ -202,6 +202,11 @@ impl Snapshot {
         std::str::from_utf8(&self.names[o..o + self.name_len[i as usize] as usize]).unwrap_or("")
     }
 
+    /// Record indexes sorted by folded name.
+    pub(crate) fn name_order(&self) -> &[u32] {
+        &self.by_name
+    }
+
     pub(crate) fn folded_name(&self, i: u32) -> &[u8] {
         let o = self.name_off[i as usize] as usize;
         &self.folded[o..o + self.name_len[i as usize] as usize]

@@ -195,7 +195,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "buster-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "buster-engine",
  "buster-ntfs",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "buster-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arc-swap",
  "memchr",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "buster-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "buster-core",
  "buster-ntfs",
@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "buster-ntfs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "buster-core",
  "rayon",
@@ -237,7 +237,7 @@ dependencies = [
 
 [[package]]
 name = "buster-thumb"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "png 0.17.16",
  "windows",
