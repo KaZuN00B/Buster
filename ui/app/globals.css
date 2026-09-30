@@ -958,3 +958,180 @@ kbd {
   cursor: default;
   filter: none;
 }
+
+/* ---- duplicates ---- */
+.dups {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dtop {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 16px;
+  border-width: 0 0 1px 0;
+}
+.dtop h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.dctl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+}
+.dbody {
+  flex: 1;
+  min-height: 0;
+  margin: 12px 16px 8px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.dsum {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 13px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.dsum .spacer {
+  flex: 1;
+}
+.dlist {
+  flex: 1;
+  overflow: auto;
+  contain: strict;
+}
+.dgroup,
+.dfile {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+}
+.dgroup {
+  background: var(--surface-2);
+  border-top: 1px solid var(--border);
+  font-weight: 600;
+}
+.dgroup .spacer {
+  flex: 1;
+}
+.dname {
+  max-width: 34%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dmeta {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dfile {
+  font-size: 13px;
+}
+.dfile:hover {
+  background: var(--row-hover);
+}
+.dfile.picked {
+  background: var(--row-selected);
+}
+.dfile.gone {
+  opacity: 0.45;
+}
+.dpath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl; /* keep the file name visible when the path is cut */
+  text-align: left;
+}
+.dfile .num {
+  width: 80px;
+  text-align: right;
+  color: var(--muted);
+}
+.dmod {
+  width: 150px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.dact {
+  width: 30px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.dfile .badge {
+  width: 96px;
+  justify-content: center;
+}
+.badge.ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+.badge.warn {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+.btn.danger {
+  background: var(--danger);
+  color: #fff;
+}
+.btn.danger:disabled {
+  opacity: 0.4;
+}
+.sbtns.end {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+.dconf {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12.5px;
+  word-break: break-all;
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.banner.err {
+  color: var(--danger);
+}

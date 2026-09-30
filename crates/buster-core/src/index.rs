@@ -2,6 +2,9 @@
 //! Readers call `Index::load()` (wait-free). One writer applies batches and compacts.
 
 use crate::{fold, Builder, FileRecord, Snapshot, ATTR_DIR, NO_PARENT};
+mod dups;
+pub use dups::{DupFile, DupGroup, DupOpts, DupResult};
+
 use arc_swap::ArcSwap;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -63,6 +66,12 @@ pub struct Query {
     kinds: u16,
     /// Folded extensions (no dot) that also pass the type filter, for user-defined file types.
     exts: Vec<Vec<u8>>,
+    /// Size range in bytes (files only: folders never pass when a size bound is set).
+    min_size: u64,
+    max_size: u64,
+    /// Modified-time range as Windows FILETIME.
+    min_mtime: u64,
+    max_mtime: u64,
 }
 
 impl Query {
@@ -72,6 +81,10 @@ impl Query {
             path_terms: vec![],
             kinds: 0,
             exts: Vec::new(),
+            min_size: 0,
+            max_size: u64::MAX,
+            min_mtime: 0,
+            max_mtime: u64::MAX,
         };
         for t in s.split_whitespace() {
             if t.contains(['\\', '/']) {
@@ -98,6 +111,48 @@ impl Query {
         self
     }
 
+    /// Keep only files of at least `min` and at most `max` bytes.
+    pub fn with_size_range(mut self, min: Option<u64>, max: Option<u64>) -> Query {
+        self.min_size = min.unwrap_or(0);
+        self.max_size = max.unwrap_or(u64::MAX);
+        self
+    }
+
+    /// Keep only records modified in [after, before] (Windows FILETIME).
+    pub fn with_modified_range(mut self, after: Option<u64>, before: Option<u64>) -> Query {
+        self.min_mtime = after.unwrap_or(0);
+        self.max_mtime = before.unwrap_or(u64::MAX);
+        self
+    }
+
+    fn has_ranges(&self) -> bool {
+        self.min_size > 0
+            || self.max_size < u64::MAX
+            || self.min_mtime > 0
+            || self.max_mtime < u64::MAX
+    }
+
+    /// Type, size and date filters for record `i` of `s`.
+    pub(crate) fn record_ok(&self, s: &Snapshot, i: u32) -> bool {
+        let kind = s.kind[i as usize];
+        if !self.type_ok(kind, s.folded_name(i)) {
+            return false;
+        }
+        if self.min_size > 0 || self.max_size < u64::MAX {
+            let size = s.size[i as usize];
+            if kind == crate::kind::FOLDER || size < self.min_size || size > self.max_size {
+                return false;
+            }
+        }
+        if self.min_mtime > 0 || self.max_mtime < u64::MAX {
+            let m = s.mtime[i as usize];
+            if m < self.min_mtime || m > self.max_mtime {
+                return false;
+            }
+        }
+        true
+    }
+
     /// True if there is no type restriction, or the record's kind bit or extension is selected.
     pub(crate) fn type_ok(&self, kind: u8, folded_name: &[u8]) -> bool {
         if self.kinds == 0 && self.exts.is_empty() {
@@ -115,6 +170,7 @@ impl Query {
             && self.path_terms.is_empty()
             && self.kinds == 0
             && self.exts.is_empty()
+            && !self.has_ranges()
     }
 
     /// No text terms: the result is "everything of these kinds", which can be listed in name order without scanning.
@@ -281,7 +337,7 @@ impl Generation {
     /// Slow check of one candidate: kind, remaining name terms, and path terms via a full path rebuild.
     fn verify(&self, q: &Query, driver: &[u8], g: u32) -> bool {
         let (s, i) = self.parts(g);
-        if !q.type_ok(s.kind[i as usize], s.folded_name(i)) {
+        if !q.record_ok(s, i) {
             return false;
         }
         for t in &q.name_terms {
@@ -363,7 +419,7 @@ impl Generation {
 
     fn verify_flags(&self, q: &Query, flags: &[u8], g: u32) -> bool {
         let (s, i) = self.parts(g);
-        if !q.type_ok(s.kind[i as usize], s.folded_name(i)) {
+        if !q.record_ok(s, i) {
             return false;
         }
         let Some(p) = self.parent_of(g) else {
@@ -407,7 +463,7 @@ impl Generation {
     /// kind. Walks the precomputed sorted-name permutations of base and overlay and merges them: no scan, no sort.
     pub fn list_by_name(&self, q: &Query, desc: bool, limit: usize) -> Vec<u32> {
         let nb = self.nb();
-        let kind_ok = |s: &Snapshot, i: u32| q.type_ok(s.kind[i as usize], s.folded_name(i));
+        let kind_ok = |s: &Snapshot, i: u32| q.record_ok(s, i);
         let base: Box<dyn Iterator<Item = u32> + '_> = {
             let it = self.base.name_order().iter().copied();
             if desc {
@@ -807,6 +863,52 @@ mod tests {
         assert_eq!(get("pdf"), Some((1, 1)));
         assert_eq!(get("epub"), Some((1, 1)));
         assert!(get("2").is_none(), "folders excluded from the catalog");
+    }
+
+    #[test]
+    fn size_and_date_ranges() {
+        let idx = Index::new(base());
+        let mk = |id: u64, name: &str, size: u64, mtime: u64| OwnedRecord {
+            size,
+            mtime,
+            ..rec(id, 11, name, 0)
+        };
+        idx.apply(vec![
+            ((b'C', 70), vec![mk(70, "small.bin", 10, 100)]),
+            ((b'C', 71), vec![mk(71, "mid.bin", 5_000, 200)]),
+            ((b'C', 72), vec![mk(72, "big.bin", 9_000_000, 300)]),
+        ]);
+        let g = idx.load();
+        let n = |q: Query| g.search_count(&q);
+        assert_eq!(n(Query::parse("bin").with_size_range(Some(1_000), None)), 2);
+        assert_eq!(
+            n(Query::parse("bin").with_size_range(Some(1_000), Some(100_000))),
+            1
+        );
+        assert_eq!(
+            n(Query::parse("bin").with_modified_range(Some(150), Some(250))),
+            1
+        );
+        assert_eq!(
+            n(Query::parse("bin").with_modified_range(Some(250), None)),
+            1
+        );
+        // folders have size 0 and never pass a size bound, but they pass a date bound
+        assert_eq!(n(Query::parse("users").with_size_range(Some(1), None)), 0);
+        assert_eq!(
+            n(Query::parse("users").with_modified_range(None, Some(10))),
+            1
+        );
+        // listing path honours ranges too
+        let l = g.list_by_name(
+            &Query::parse("").with_size_range(Some(1_000), None),
+            false,
+            10,
+        );
+        assert_eq!(
+            l.iter().map(|&i| g.name(i).to_string()).collect::<Vec<_>>(),
+            vec!["big.bin", "mid.bin"]
+        );
     }
 
     #[test]

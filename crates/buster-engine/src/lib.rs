@@ -251,19 +251,52 @@ pub struct Row {
 
 const SORT_CAP: usize = 1_000_000;
 
+/// Type, size and date restrictions on top of the text query.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Filters {
+    /// Bitmask of built-in kinds, 0 = any.
+    pub kinds: u16,
+    /// Extra extensions (custom file types).
+    pub exts: Vec<String>,
+    pub min_size: Option<u64>,
+    pub max_size: Option<u64>,
+    /// Modified-time bounds in Unix milliseconds.
+    pub after_ms: Option<i64>,
+    pub before_ms: Option<i64>,
+}
+
+fn unix_ms_to_filetime(ms: i64) -> u64 {
+    ((ms + 11_644_473_600_000).max(0) as u64).saturating_mul(10_000)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Matches in index order, extended on demand.
+    Scan,
+    /// Term-less query in name order from the precomputed permutation.
+    Listing,
+    /// Size or date order: every match is known, ordered lazily with a partial sort (top-K).
+    TopK,
+    /// Name or path order with text terms: sorted in full.
+    FullSort,
+}
+
 pub struct Session {
     gen: Arc<Generation>,
     q: Query,
     key: SortKey,
     desc: bool,
     ids: Vec<u32>,
-    /// `ids` holds every match (sorted sessions, or unsorted ones that reached the end of the index).
+    /// `ids` holds every match.
     complete: bool,
-    /// Term-less query shown in name order via the precomputed permutation (instant at any size).
-    listing: bool,
+    mode: Mode,
+    /// TopK: the first `sorted_upto` ids are in final order.
+    sorted_upto: usize,
 }
 
-fn filetime_to_unix_ms(ft: u64) -> i64 {
+/// Windows FILETIME to Unix milliseconds (0 stays 0).
+pub fn filetime_to_unix_ms(ft: u64) -> i64 {
     if ft == 0 {
         0
     } else {
@@ -275,14 +308,25 @@ impl Session {
     pub fn new(
         gen: Arc<Generation>,
         query: &str,
-        kinds: u16,
-        exts: &[String],
+        f: &Filters,
         key: SortKey,
         desc: bool,
         first_page: usize,
     ) -> Session {
-        let q = Query::parse(query).with_kinds(kinds).with_exts(exts);
-        let listing = q.is_listing() && matches!(key, SortKey::None | SortKey::Name);
+        let q = Query::parse(query)
+            .with_kinds(f.kinds)
+            .with_exts(&f.exts)
+            .with_size_range(f.min_size, f.max_size)
+            .with_modified_range(
+                f.after_ms.map(unix_ms_to_filetime),
+                f.before_ms.map(unix_ms_to_filetime),
+            );
+        let mode = match key {
+            SortKey::None | SortKey::Name if q.is_listing() => Mode::Listing,
+            SortKey::None => Mode::Scan,
+            SortKey::Size | SortKey::Modified => Mode::TopK,
+            SortKey::Name | SortKey::Path => Mode::FullSort,
+        };
         let mut s = Session {
             gen,
             q,
@@ -290,14 +334,21 @@ impl Session {
             desc,
             ids: Vec::new(),
             complete: false,
-            listing,
+            mode,
+            sorted_upto: 0,
         };
-        if key == SortKey::None || listing {
-            s.fill(first_page);
-        } else {
-            s.ids = s.gen.search_first(&s.q, SORT_CAP);
-            s.complete = s.ids.len() < SORT_CAP;
-            s.sort();
+        match mode {
+            Mode::Scan | Mode::Listing => s.fill(first_page),
+            Mode::TopK => {
+                s.ids = s.gen.search_first(&s.q, usize::MAX);
+                s.complete = true;
+                s.ensure_sorted(first_page);
+            }
+            Mode::FullSort => {
+                s.ids = s.gen.search_first(&s.q, SORT_CAP);
+                s.complete = s.ids.len() < SORT_CAP;
+                s.sort_all();
+            }
         }
         s
     }
@@ -307,7 +358,7 @@ impl Session {
             return;
         }
         let want = upto.max(self.ids.len() * 2).max(256);
-        self.ids = if self.listing {
+        self.ids = if self.mode == Mode::Listing {
             self.gen
                 .list_by_name(&self.q, self.key == SortKey::Name && self.desc, want)
         } else {
@@ -316,18 +367,45 @@ impl Session {
         self.complete = self.ids.len() < want;
     }
 
-    fn sort(&mut self) {
+    fn sort_all(&mut self) {
         let g = &self.gen;
         match self.key {
-            SortKey::None => {}
             SortKey::Name => self.ids.sort_by_cached_key(|&i| g.name(i).to_lowercase()),
             SortKey::Path => self.ids.sort_by_cached_key(|&i| g.path(i).to_lowercase()),
-            SortKey::Size => self.ids.sort_by_key(|&i| g.size(i)),
-            SortKey::Modified => self.ids.sort_by_key(|&i| g.mtime(i)),
+            _ => {}
         }
         if self.desc {
             self.ids.reverse();
         }
+    }
+
+    /// TopK mode: make sure the first `upto` ids are in final order. Each step is O(n) selection plus a sort of
+    /// only the newly exposed slice, so "largest 100 of 1.4M files" never sorts the whole list.
+    fn ensure_sorted(&mut self, upto: usize) {
+        let len = self.ids.len();
+        if self.mode != Mode::TopK || self.sorted_upto >= upto.min(len) {
+            return;
+        }
+        let k = upto.max(self.sorted_upto * 2).max(512).min(len);
+        let (g, key, desc) = (&self.gen, self.key, self.desc);
+        let value = |id: u32| {
+            if key == SortKey::Size {
+                g.size(id)
+            } else {
+                g.mtime(id)
+            }
+        };
+        let cmp = |a: &u32, b: &u32| {
+            let o = value(*a).cmp(&value(*b));
+            (if desc { o.reverse() } else { o }).then(a.cmp(b))
+        };
+        let rest = &mut self.ids[self.sorted_upto..];
+        let n = k - self.sorted_upto;
+        if n < rest.len() {
+            rest.select_nth_unstable_by(n - 1, cmp);
+        }
+        rest[..n].sort_unstable_by(cmp);
+        self.sorted_upto = k;
     }
 
     /// Matches known so far, and whether that is the exact total.
@@ -343,6 +421,7 @@ impl Session {
 
     pub fn rows(&mut self, offset: usize, limit: usize) -> Vec<Row> {
         self.fill(offset + limit);
+        self.ensure_sorted(offset + limit);
         let g = &self.gen;
         self.ids
             .iter()
@@ -362,6 +441,7 @@ impl Session {
     /// Path and directory flag of the row at `pos`.
     pub fn item_at(&mut self, pos: usize) -> Option<(String, bool)> {
         self.fill(pos + 1);
+        self.ensure_sorted(pos + 1);
         self.ids
             .get(pos)
             .map(|&i| (self.gen.path(i), self.gen.is_dir(i)))
@@ -369,7 +449,98 @@ impl Session {
 
     /// Full path of the row at `pos`, if it exists in this session.
     pub fn path_at(&mut self, pos: usize) -> Option<String> {
-        self.fill(pos + 1);
-        self.ids.get(pos).map(|&i| self.gen.path(i))
+        self.item_at(pos).map(|(p, _)| p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buster_core::{Builder, FileRecord, Index};
+
+    fn index(n: u64) -> Arc<Generation> {
+        let mut b = Builder::default();
+        b.push(&FileRecord {
+            volume: b'C',
+            file_id: 5,
+            parent_id: 5,
+            name: ".",
+            size: 0,
+            mtime: 0,
+            ctime: 0,
+            attrs: 0x10,
+        });
+        for i in 0..n {
+            let name = format!("file{i}.dat");
+            // pseudo-random but deterministic sizes and times, with ties
+            let (size, mtime) = ((i * 7919) % 1000 + 1, 1_000_000 + (i * 104_729) % 5000);
+            b.push(&FileRecord {
+                volume: b'C',
+                file_id: 100 + i,
+                parent_id: 5,
+                name: &name,
+                size,
+                mtime,
+                ctime: 0,
+                attrs: 0,
+            });
+        }
+        Index::new(b.finish()).load()
+    }
+
+    #[test]
+    fn top_k_matches_a_full_sort_and_pages_consistently() {
+        let g = index(3000);
+        let all = |key, desc| -> Vec<u64> {
+            let only_files = Filters {
+                min_size: Some(1),
+                ..Default::default()
+            };
+            let mut s = Session::new(g.clone(), "", &only_files, key, desc, 10);
+            let mut out = Vec::new();
+            for off in (0..3000).step_by(700) {
+                out.extend(s.rows(off, 700).iter().map(|r| {
+                    if key == SortKey::Size {
+                        r.size
+                    } else {
+                        r.modified as u64
+                    }
+                }));
+            }
+            out.truncate(3000);
+            out
+        };
+        let mut want: Vec<u64> = (0..3000u64).map(|i| (i * 7919) % 1000 + 1).collect();
+        want.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(all(SortKey::Size, true), want, "largest first, all pages");
+        want.reverse();
+        assert_eq!(all(SortKey::Size, false), want, "smallest first");
+        let m = all(SortKey::Modified, true);
+        assert!(m.windows(2).all(|w| w[0] >= w[1]));
+        // first page alone must not require sorting everything yet still be exact
+        let mut s = Session::new(g.clone(), "", &Filters::default(), SortKey::Size, true, 5);
+        assert_eq!(
+            s.rows(0, 5).iter().map(|r| r.size).collect::<Vec<_>>(),
+            vec![1000, 1000, 1000, 999, 999]
+        );
+    }
+
+    #[test]
+    fn filters_apply_to_sessions() {
+        let g = index(500);
+        let f = Filters {
+            min_size: Some(900),
+            ..Default::default()
+        };
+        let mut s = Session::new(g.clone(), "", &f, SortKey::None, false, 1000);
+        let rows = s.rows(0, 1000);
+        assert!(!rows.is_empty() && rows.iter().all(|r| r.size >= 900 && !r.is_dir));
+        let after = Filters {
+            after_ms: Some(0),
+            before_ms: Some(1),
+            ..Default::default()
+        };
+        let mut none = Session::new(g, "file", &after, SortKey::None, false, 10);
+        assert!(none.rows(0, 10).is_empty(), "no file was modified in 1970");
     }
 }

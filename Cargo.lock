@@ -197,11 +197,13 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 name = "buster-app"
 version = "0.1.1"
 dependencies = [
+ "buster-core",
  "buster-engine",
  "buster-ntfs",
  "buster-thumb",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "window-vibrancy 0.6.0",

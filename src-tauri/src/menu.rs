@@ -55,6 +55,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
 
     let tools = SubmenuBuilder::new(app, "&Tools")
+        .item(&accel("duplicates", "Find &duplicates", "CmdOrCtrl+D")?)
+        .item(&item("largest", "&Largest files")?)
+        .separator()
         .item(&accel("file_types", "File &types", "CmdOrCtrl+T")?)
         .item(&accel("settings", "&Settings", "CmdOrCtrl+,")?)
         .build()?;

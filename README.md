@@ -26,6 +26,8 @@
 - **Explorer-style scaling.** Ctrl + mouse wheel (or trackpad pinch) resizes thumbnails from 16 to 320 px. Below 40 px the view becomes a details list.
 - **Type filters.** One click for Photos, Videos, Audio, PDF, Word, Excel, PowerPoint, Text and code, Archives, Apps and Folders. Combine filters with search text.
 - **Search syntax.** Separate words must all match the file name. A word containing `\` matches against the full path, for example `users\ .png`.
+- **Duplicate finder.** Tools > Find duplicates groups files with the same name and size (or the same name, to find versions) straight from the index in about 0.3 s for 1.4M files, marks the newest copy, and lets you move the older ones to the Recycle Bin. "Verify contents" reads the copies and compares SHA-256 hashes. Nothing is deleted without confirmation, one copy always stays, and Windows asks first if a drive has no Recycle Bin.
+- **Size and date filters, largest files.** Filter by size (over 1 MB to over 1 GB, under 100 KB) and modified date (today to older than a year), and sort the whole index by size or date: the largest 100 of 1.4M files appear in about 80 ms.
 - **Your own file types.** Browse every extension in your index with file counts and total size (Tools > File types), tick several to create a named type, and use it as a filter button. Hide built-in buttons you never use.
 - **Native menu bar and settings.** File, Edit, View, Tools and Help menus with shortcuts, plus a Settings window: light, dark or system theme, accent color, row density, visible columns, default view and sort.
 - **Settings you can see.** Saved as plain JSON in `%APPDATA%\Buster\settings.json` (or next to `Buster.exe` in portable mode).
@@ -61,6 +63,7 @@ The screenshots use generated sample files, not real user data.
 | Enter / double-click | Open the file |
 | Ctrl + Enter | Show the file in Explorer |
 | Esc | Clear the search (back to the full list) |
+| Ctrl + D | Find duplicates |
 | Ctrl + T | Browse all file types |
 | Ctrl + , | Settings |
 | Ctrl + P | Preview pane |

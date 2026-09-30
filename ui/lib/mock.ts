@@ -1,5 +1,5 @@
 // Browser-only test backend: `next dev` then open /?mock. Not used inside the Tauri app (MOCK is false there).
-import type { ExtStat, Row, SearchReply, SettingsInfo, SortKey, Status } from './api';
+import type { DupReply, ExtStat, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 
 export const MOCK = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(window.location.search).has('mock');
@@ -17,6 +17,7 @@ const rowAt = (i: number): Row => {
 
 let current: number[] = [];
 let seq = 0;
+let dupSeq = 1000;
 const listeners: { count: ((c: { seq: number; total: number }) => void)[] } = { count: [] };
 
 const COLORS = ['#888', '#e6a23c', '#4f8ef7', '#b85cf0', '#3fb68b', '#e5534b', '#2b6fe0', '#22a06b', '#e07b2b', '#7a8599', '#8d6e63', '#555'];
@@ -31,13 +32,17 @@ export const mock = {
   api: {
     appInfo: async () => ({ name: 'Buster', version: 'mock', elevated: true }),
     status: async (): Promise<Status> => ({ state: 'ready', records: N, indexMb: 20, scanSecs: 1, volumes: ['C:'] }),
-    search: async (query: string, kinds: number, exts: string[], sort: SortKey, desc: boolean): Promise<SearchReply> => {
+    search: async ({ query, kinds, exts, sort, desc, minSize, maxSize, afterMs, beforeMs }: SearchArgs): Promise<SearchReply> => {
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       const t = performance.now();
       const ids: number[] = [];
       for (let i = 0; i < N; i++) {
         const r = rowAt(i);
         if ((kinds || exts.length) && !(kinds & (1 << r.kind)) && !(r.kind !== 1 && exts.includes(r.name.split('.').pop()!.toLowerCase()))) continue;
+        if (minSize !== undefined && (r.isDir || r.size < minSize)) continue;
+        if (maxSize !== undefined && (r.isDir || r.size > maxSize)) continue;
+        if (afterMs !== undefined && r.modified < afterMs) continue;
+        if (beforeMs !== undefined && r.modified > beforeMs) continue;
         const n = r.name.toLowerCase();
         if (terms.every((x) => n.includes(x))) ids.push(i);
       }
@@ -83,6 +88,25 @@ export const mock = {
     openSettingsFolder: async () => {},
     reindex: async () => {},
     openLink: async () => {},
+    findDuplicates: async (bySize: boolean): Promise<DupReply> => {
+      const groups = Array.from({ length: 40 }, (_, g) => {
+        const n = 2 + (g % 3);
+        const size = 50_000 + g * 123_457;
+        const files = Array.from({ length: n }, (_, k) => ({
+          path: `C:\\Users\\Demo\\${['Documents', 'Downloads', 'Backup', 'Desktop'][k]}\\${WORDS[g % WORDS.length]}_report_${g}.pdf`,
+          size: bySize ? size : size + k * 1024,
+          modified: 1_750_000_000_000 - k * 86_400_000 * (3 + g),
+          newest: k === 0,
+        }));
+        return { name: `${WORDS[g % WORDS.length]}_report_${g}.pdf`, wasted: size * (n - 1), files };
+      });
+      dupSeq++;
+      return { seq: dupSeq, groups, totalGroups: groups.length, totalFiles: groups.reduce((a, g) => a + g.files.length, 0), totalWasted: groups.reduce((a, g) => a + g.wasted, 0), elapsedMs: 42 };
+    },
+    verifyDuplicates: async (_s: number, group: number): Promise<VerifyReply> => ({ hashes: ['a1b2c3d4e5f6', 'a1b2c3d4e5f6', group % 2 ? 'ffeeddccbbaa' : 'a1b2c3d4e5f6'].slice(0, 2 + (group % 3)), identical: group % 2 === 0 }),
+    trashDuplicates: async (_s: number, items: { group: number; file: number }[]): Promise<TrashReply> => ({ trashed: items.length, freed: items.length * 1_000_000, failed: [] }),
+    dupReveal: async () => {},
+    dupOpen: async () => {},
     reveal: async () => {},
     open: async () => {},
     relaunchElevated: async () => {},

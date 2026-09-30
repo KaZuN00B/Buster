@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added (Phase 2: find and clean)
+- Duplicate finder (Tools > Find duplicates, Ctrl+D): groups by name and size or by name only, skips system, AppData and developer folders unless asked, marks the newest copy, ignores hard links, optional SHA-256 verification, and moves chosen older copies to the Recycle Bin. Safety rules enforced in the backend: paths never come from the UI, at least one copy per group always stays, files whose size changed since the scan are refused, and Windows warns before any permanent deletion.
+- Size filter (over 1 MB / 10 MB / 100 MB / 1 GB, under 100 KB) and modified-date filter (today, 7 days, 30 days, last year, older than a year) that combine with text and type filters.
+- Largest files view (Tools > Largest files); sorting by size or date now uses an exact top-K selection over the whole index instead of the first million matches.
+
 ### Added (Phase 1: make it yours)
 - Native Windows menu bar (File, Edit, View, Tools, Help) with shortcuts.
 - Settings window and JSON settings file (`%APPDATA%\Buster\settings.json`, portable mode via `portable.flag`): theme (system, light, dark), accent color, density, visible columns, default view, preview pane, default sort. Values are validated on save and on load.

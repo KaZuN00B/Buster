@@ -1,13 +1,14 @@
 'use client';
 import {
   AppWindow, ArrowDown, ArrowUp, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, FolderOpen, LayoutGrid, List,
-  PanelRight, Presentation, Search, Settings2, Tag, X, Copy,
+  PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchReply, type SortKey, type Status } from '../lib/api';
+import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchArgs, type SearchReply, type SortKey, type Status } from '../lib/api';
 import { formatDate, formatInt, formatSize } from '../lib/format';
 import { ROW_HEIGHT, useSettings } from '../lib/settings';
 import { AboutDialog, FileTypesDialog, SettingsDialog, ShortcutsDialog } from './dialogs';
+import { DuplicatesView } from './duplicates';
 import { KineticHeading } from './screens';
 import { GridView, KindIcon, ListView } from './view';
 
@@ -32,6 +33,35 @@ const clamp = (n: number) => Math.max(MIN_THUMB, Math.min(MAX_THUMB, Math.round(
 
 type Dialog = null | 'settings' | 'types' | 'about' | 'shortcuts';
 
+const SIZES: [string, string][] = [['any', 'Any size'], ['gt1m', 'Over 1 MB'], ['gt10m', 'Over 10 MB'], ['gt100m', 'Over 100 MB'], ['gt1g', 'Over 1 GB'], ['lt100k', 'Under 100 KB']];
+const DATES: [string, string][] = [['any', 'Any date'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['year', 'Last year'], ['old', 'Older than a year']];
+const MB = 1_048_576;
+
+function sizeRange(id: string): Pick<SearchArgs, 'minSize' | 'maxSize'> {
+  switch (id) {
+    case 'gt1m': return { minSize: MB };
+    case 'gt10m': return { minSize: 10 * MB };
+    case 'gt100m': return { minSize: 100 * MB };
+    case 'gt1g': return { minSize: 1024 * MB };
+    case 'lt100k': return { minSize: 1, maxSize: 102_400 };
+    default: return {};
+  }
+}
+
+function dateRange(id: string): Pick<SearchArgs, 'afterMs' | 'beforeMs'> {
+  const now = Date.now();
+  const day = 86_400_000;
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  switch (id) {
+    case 'today': return { afterMs: midnight };
+    case '7d': return { afterMs: now - 7 * day };
+    case '30d': return { afterMs: now - 30 * day };
+    case 'year': return { afterMs: now - 365 * day };
+    case 'old': return { beforeMs: now - 365 * day };
+    default: return {};
+  }
+}
+
 export function SearchScreen({ status }: { status: Status }) {
   const { settings, update } = useSettings();
   const [query, setQuery] = useState('');
@@ -44,6 +74,9 @@ export function SearchScreen({ status }: { status: Status }) {
   const [lat, setLat] = useState<{ p50: number; p95: number } | null>(null);
   const [zoomHint, setZoomHint] = useState('');
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [sizeF, setSizeF] = useState('any');
+  const [dateF, setDateF] = useState('any');
+  const [view, setView] = useState<'files' | 'dups'>('files');
 
   const { thumb, showPreview: preview } = settings;
   const { key: sort, desc } = settings.sort;
@@ -66,17 +99,17 @@ export function SearchScreen({ status }: { status: Status }) {
   const seqRef = useRef(0);
   const counts = useRef(new Map<number, number>());
   const samples = useRef<number[]>([]);
-  const latest = useRef({ query, sort, desc, mask, exts });
-  latest.current = { query, sort, desc, mask, exts };
+  const latest = useRef({ query, sort, desc, mask, exts, sizeF, dateF });
+  latest.current = { query, sort, desc, mask, exts, sizeF, dateF };
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const scrollFn = useRef<(i: number) => void>(() => {});
   const colsRef = useRef(1);
 
-  const run = useCallback(async (q: string, s: SortKey, d: boolean, m: number, e: string[], t0: number, live = false) => {
+  const run = useCallback(async (a: SearchArgs, t0: number, live = false) => {
     const id = ++reqId.current;
     try {
-      const r = await api.search(q, m, e, s, d);
+      const r = await api.search(a);
       if (id !== reqId.current) return; // a newer keystroke superseded this search
       pages.current = new Map([[0, r.rows]]);
       inflight.current.clear();
@@ -101,10 +134,14 @@ export function SearchScreen({ status }: { status: Status }) {
     }
   }, []);
 
-  const rerun = useCallback((over: Partial<{ query: string; sort: SortKey; desc: boolean; mask: number; exts: string[] }> = {}, live = false) => {
-    const c = { ...latest.current, ...over };
-    return run(c.query, c.sort, c.desc, c.mask, c.exts, performance.now(), live);
-  }, [run]);
+  const rerun = useCallback(
+    (over: Partial<{ query: string; sort: SortKey; desc: boolean; mask: number; exts: string[]; sizeF: string; dateF: string }> = {}, live = false) => {
+      const c = { ...latest.current, ...over };
+      const args: SearchArgs = { query: c.query, kinds: c.mask, exts: c.exts, sort: c.sort, desc: c.desc, ...sizeRange(c.sizeF), ...dateRange(c.dateF) };
+      return run(args, performance.now(), live);
+    },
+    [run],
+  );
 
   // push channels: exact totals, journal changes, native menu
   const menuHandler = useRef<(id: string) => void>(() => {});
@@ -201,6 +238,7 @@ export function SearchScreen({ status }: { status: Status }) {
   };
 
   const onQuery = (q: string) => {
+    setView('files');
     setQuery(q);
     void rerun({ query: q });
   };
@@ -215,6 +253,14 @@ export function SearchScreen({ status }: { status: Status }) {
     void rerun({ mask: m, exts: [...e] });
   };
   const toggleFilter = (id: string) => changeFilters(filters.includes(id) ? filters.filter((x) => x !== id) : [...filters, id]);
+  const changeSize = (id: string) => {
+    setSizeF(id);
+    void rerun({ sizeF: id });
+  };
+  const changeDate = (id: string) => {
+    setDateF(id);
+    void rerun({ dateF: id });
+  };
   const setSort = (s: SortKey, d: boolean) => {
     update({ sort: { key: s, desc: d } });
     void rerun({ sort: s, desc: d });
@@ -255,6 +301,11 @@ export function SearchScreen({ status }: { status: Status }) {
       case 'theme_system': return update({ theme: 'system' });
       case 'theme_light': return update({ theme: 'light' });
       case 'theme_dark': return update({ theme: 'dark' });
+      case 'duplicates': return setView('dups');
+      case 'largest':
+        setView('files');
+        update({ sort: { key: 'size', desc: true } });
+        return void rerun({ sort: 'size', desc: true });
       case 'file_types': return setDialog('types');
       case 'settings': return setDialog('settings');
       case 'shortcuts': return setDialog('shortcuts');
@@ -308,11 +359,20 @@ export function SearchScreen({ status }: { status: Status }) {
             aria-label="Search files"
           />
         </div>
+        <button className={'iconbtn' + (view === 'dups' ? ' on' : '')} title="Find duplicates (Ctrl+D)" aria-label="Find duplicates" onClick={() => setView('dups')}>
+          <Files size={18} />
+        </button>
         <button className="iconbtn" title="Settings (Ctrl+,)" aria-label="Settings" onClick={() => setDialog('settings')}>
           <Settings2 size={18} />
         </button>
       </div>
 
+      {view === 'dups' ? (
+        <div style={{ gridRow: '2 / 4', minHeight: 0 }}>
+          <DuplicatesView onClose={() => setView('files')} />
+        </div>
+      ) : (
+        <>
       <div className="toolbar glass">
         <div className="chips" role="group" aria-label="Filter by type">
           <button className={'fchip' + (filters.length === 0 ? ' on' : '')} onClick={() => changeFilters([])}>
@@ -341,6 +401,20 @@ export function SearchScreen({ status }: { status: Status }) {
           </button>
         </div>
         <div className="controls">
+          <select className="select" value={sizeF} onChange={(e) => changeSize(e.target.value)} aria-label="Filter by size">
+            {SIZES.map(([id, text]) => (
+              <option key={id} value={id}>
+                {text}
+              </option>
+            ))}
+          </select>
+          <select className="select" value={dateF} onChange={(e) => changeDate(e.target.value)} aria-label="Filter by modified date">
+            {DATES.map(([id, text]) => (
+              <option key={id} value={id}>
+                {text}
+              </option>
+            ))}
+          </select>
           <select className="select" value={sort} onChange={(e) => setSort(e.target.value as SortKey, desc)} aria-label="Sort by">
             <option value="none">Sort: Default</option>
             <option value="name">Sort: Name</option>
@@ -429,6 +503,9 @@ export function SearchScreen({ status }: { status: Status }) {
           )}
         </div>
       </div>
+
+        </>
+      )}
 
       <div className="statusbar glass">
         <span>

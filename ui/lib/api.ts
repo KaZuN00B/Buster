@@ -15,6 +15,22 @@ export type Row = { name: string; path: string; size: number; modified: number; 
 export type SortKey = 'none' | 'name' | 'path' | 'size' | 'modified';
 export type SearchReply = { seq: number; rows: Row[]; known: number; complete: boolean; elapsedMs: number };
 export type AppInfo = { name: string; version: string; elevated: boolean };
+export type SearchArgs = {
+  query: string;
+  kinds: number;
+  exts: string[];
+  sort: SortKey;
+  desc: boolean;
+  minSize?: number;
+  maxSize?: number;
+  afterMs?: number;
+  beforeMs?: number;
+};
+export type DupFile = { path: string; size: number; modified: number; newest: boolean };
+export type DupGroup = { name: string; wasted: number; files: DupFile[] };
+export type DupReply = { seq: number; groups: DupGroup[]; totalGroups: number; totalFiles: number; totalWasted: number; elapsedMs: number };
+export type TrashReply = { trashed: number; freed: number; failed: { group: number; file: number; error: string }[] };
+export type VerifyReply = { hashes: (string | null)[]; identical: boolean };
 export type ExtStat = { ext: string; count: number; bytes: number };
 export type SettingsInfo = { path: string; portable: boolean };
 
@@ -26,8 +42,19 @@ export const KIND = { other: 0, folder: 1, image: 2, video: 3, audio: 4, pdf: 5,
 const real = {
   appInfo: () => invoke<AppInfo>('app_info'),
   status: () => invoke<Status>('get_status'),
-  search: (query: string, kinds: number, exts: string[], sort: SortKey, desc: boolean) =>
-    invoke<SearchReply>('search', { query, kinds, exts, sort, desc, limit: PAGE }),
+  search: (a: SearchArgs) =>
+    invoke<SearchReply>('search', {
+      query: a.query,
+      filters: { kinds: a.kinds, exts: a.exts, minSize: a.minSize, maxSize: a.maxSize, afterMs: a.afterMs, beforeMs: a.beforeMs },
+      sort: a.sort,
+      desc: a.desc,
+      limit: PAGE,
+    }),
+  findDuplicates: (bySize: boolean, minSize: number, includeAll: boolean) => invoke<DupReply>('find_duplicates', { bySize, minSize, includeAll }),
+  verifyDuplicates: (seq: number, group: number) => invoke<VerifyReply>('verify_duplicates', { seq, group }),
+  trashDuplicates: (seq: number, items: { group: number; file: number }[]) => invoke<TrashReply>('trash_duplicates', { seq, items }),
+  dupReveal: (seq: number, group: number, file: number) => invoke<void>('dup_reveal', { seq, group, file }),
+  dupOpen: (seq: number, group: number, file: number) => invoke<void>('dup_open', { seq, group, file }),
   page: (seq: number, offset: number) => invoke<Row[]>('search_page', { seq, offset, limit: PAGE }),
   reveal: (seq: number, pos: number) => invoke<void>('reveal', { seq, pos }),
   open: (seq: number, pos: number) => invoke<void>('open_item', { seq, pos }),

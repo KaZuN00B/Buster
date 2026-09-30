@@ -4,7 +4,8 @@ mod menu;
 mod settings;
 mod thumb;
 
-use buster_engine::{Engine, Row, Session, SortKey, Status};
+use buster_core::DupOpts;
+use buster_engine::{filetime_to_unix_ms, Engine, Filters, Row, Session, SortKey, Status};
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -23,6 +24,7 @@ struct AppState {
     pool: Arc<thumb::Pool>,
     session: Mutex<Option<(u64, Session)>>,
     settings: Mutex<settings::Settings>,
+    dups: Mutex<Option<DupSession>>,
 }
 
 #[derive(Serialize)]
@@ -81,21 +83,20 @@ fn search(
     app: AppHandle,
     state: State<'_, AppState>,
     query: String,
-    kinds: u16,
-    exts: Vec<String>,
+    filters: Filters,
     sort: SortKey,
     desc: bool,
     limit: u32,
 ) -> Result<SearchReply, String> {
     validate_query(&query)?;
-    if exts.len() > 200 || exts.iter().any(|e| e.len() > 16) {
+    if filters.exts.len() > 200 || filters.exts.iter().any(|e| e.len() > 16) {
         return Err("too many or too long extensions".into());
     }
     let gen = state.engine.generation().ok_or("Index is not ready yet")?;
     let seq = state.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let t = std::time::Instant::now();
     let limit = (limit as usize).clamp(1, MAX_PAGE);
-    let mut s = Session::new(gen, &query, kinds, &exts, sort, desc, limit);
+    let mut s = Session::new(gen, &query, &filters, sort, desc, limit);
     let rows = s.rows(0, limit);
     let (known, complete) = s.known();
     let elapsed_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -256,6 +257,350 @@ fn shell_open(target: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ------------------------------------------------------------------ duplicates
+
+struct DupFileData {
+    path: String,
+    size: u64,
+    modified: i64,
+    removed: bool,
+}
+
+struct DupGroupData {
+    name: String,
+    wasted: u64,
+    files: Vec<DupFileData>,
+}
+
+struct DupSession {
+    seq: u64,
+    groups: Vec<DupGroupData>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DupFileDto {
+    path: String,
+    size: u64,
+    modified: i64,
+    newest: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DupGroupDto {
+    name: String,
+    wasted: u64,
+    files: Vec<DupFileDto>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DupReply {
+    seq: u64,
+    groups: Vec<DupGroupDto>,
+    total_groups: usize,
+    total_files: usize,
+    total_wasted: u64,
+    elapsed_ms: f64,
+}
+
+/// Folders where duplicates are expected or not the user's own files.
+const SKIP_NAMES: [&str; 7] = [
+    "node_modules",
+    ".git",
+    "__pycache__",
+    ".cache",
+    "$recycle.bin",
+    "appdata",
+    "system volume information",
+];
+const SKIP_ROOT: [&str; 5] = [
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "recovery",
+];
+
+/// Group files that share a name (and size) using only the index; nothing is read from disk.
+#[tauri::command(async)]
+fn find_duplicates(
+    state: State<'_, AppState>,
+    by_size: bool,
+    min_size: u64,
+    include_all: bool,
+) -> Result<DupReply, String> {
+    let gen = state.engine.generation().ok_or("Index is not ready yet")?;
+    let t = std::time::Instant::now();
+    let to_vec = |a: &[&str]| {
+        if include_all {
+            Vec::new()
+        } else {
+            a.iter().map(|s| s.to_string()).collect()
+        }
+    };
+    let opts = DupOpts {
+        by_size,
+        min_size: min_size.max(1),
+        skip_names: to_vec(&SKIP_NAMES),
+        skip_root_names: to_vec(&SKIP_ROOT),
+        max_groups: 2000,
+    };
+    let res = gen.duplicates(&opts);
+    let groups: Vec<DupGroupData> = res
+        .groups
+        .iter()
+        .map(|g| DupGroupData {
+            name: g.name.clone(),
+            wasted: g.wasted,
+            files: g
+                .files
+                .iter()
+                .take(200)
+                .map(|f| DupFileData {
+                    path: gen.path(f.id),
+                    size: f.size,
+                    modified: filetime_to_unix_ms(f.mtime),
+                    removed: false,
+                })
+                .collect(),
+        })
+        .collect();
+    let dto = groups
+        .iter()
+        .map(|g| DupGroupDto {
+            name: g.name.clone(),
+            wasted: g.wasted,
+            files: g
+                .files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| DupFileDto {
+                    path: f.path.clone(),
+                    size: f.size,
+                    modified: f.modified,
+                    newest: i == 0,
+                })
+                .collect(),
+        })
+        .collect();
+    let seq = state.seq.fetch_add(1, Ordering::SeqCst) + 1;
+    *state.dups.lock().unwrap() = Some(DupSession { seq, groups });
+    Ok(DupReply {
+        seq,
+        groups: dto,
+        total_groups: res.total_groups,
+        total_files: res.total_files,
+        total_wasted: res.total_wasted,
+        elapsed_ms: t.elapsed().as_secs_f64() * 1e3,
+    })
+}
+
+fn dup_path(state: &AppState, seq: u64, group: usize, file: usize) -> Result<String, String> {
+    let g = state.dups.lock().unwrap();
+    let s = g.as_ref().filter(|s| s.seq == seq).ok_or("stale")?;
+    let f = s
+        .groups
+        .get(group)
+        .and_then(|g| g.files.get(file))
+        .ok_or("file not found")?;
+    if f.removed {
+        return Err("already moved to the Recycle Bin".into());
+    }
+    std::fs::symlink_metadata(&f.path).map_err(|_| "That file no longer exists".to_string())?;
+    Ok(f.path.clone())
+}
+
+#[tauri::command]
+fn dup_reveal(
+    state: State<'_, AppState>,
+    seq: u64,
+    group: usize,
+    file: usize,
+) -> Result<(), String> {
+    let path = dup_path(&state, seq, group, file)?;
+    Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn dup_open(state: State<'_, AppState>, seq: u64, group: usize, file: usize) -> Result<(), String> {
+    let path = dup_path(&state, seq, group, file)?;
+    Command::new("explorer.exe")
+        .arg(&path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct VerifyReply {
+    /// SHA-256 per file of the group (None for files that were removed or could not be read).
+    hashes: Vec<Option<String>>,
+    identical: bool,
+}
+
+fn sha256_file(path: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Read every copy in one group and compare SHA-256 hashes: the only way to be sure copies are identical.
+#[tauri::command(async)]
+fn verify_duplicates(
+    state: State<'_, AppState>,
+    seq: u64,
+    group: usize,
+) -> Result<VerifyReply, String> {
+    let paths: Vec<Option<String>> = {
+        let g = state.dups.lock().unwrap();
+        let s = g.as_ref().filter(|s| s.seq == seq).ok_or("stale")?;
+        let grp = s.groups.get(group).ok_or("group not found")?;
+        grp.files
+            .iter()
+            .map(|f| (!f.removed).then(|| f.path.clone()))
+            .collect()
+    };
+    let hashes: Vec<Option<String>> = std::thread::scope(|sc| {
+        let hs: Vec<_> = paths
+            .iter()
+            .map(|p| sc.spawn(move || p.as_deref().and_then(sha256_file)))
+            .collect();
+        hs.into_iter().map(|h| h.join().ok().flatten()).collect()
+    });
+    let live: Vec<&Option<String>> = hashes.iter().filter(|h| h.is_some()).collect();
+    let identical = live.len() >= 2 && live.iter().all(|h| **h == *live[0]);
+    Ok(VerifyReply { hashes, identical })
+}
+
+#[derive(serde::Deserialize)]
+struct TrashItem {
+    group: usize,
+    file: usize,
+}
+
+#[derive(Serialize)]
+struct TrashFailure {
+    group: usize,
+    file: usize,
+    error: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TrashReply {
+    trashed: usize,
+    freed: u64,
+    failed: Vec<TrashFailure>,
+}
+
+/// Move one file to the Recycle Bin. `FOF_WANTNUKEWARNING` makes Windows ask before permanently deleting when a
+/// drive has no Recycle Bin, so this can never silently destroy a file.
+fn recycle(path: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW};
+    if path.len() > 259 || path.contains(['*', '?', '\0']) {
+        return Err("path is too long or contains wildcard characters".into());
+    }
+    let mut from: Vec<u16> = path.encode_utf16().collect();
+    from.extend([0, 0]); // the API wants a double-NUL terminated list
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = 3; // FO_DELETE
+    op.pFrom = from.as_ptr();
+    op.fFlags = (0x0040 | 0x0004 | 0x0400 | 0x4000) as _; // ALLOWUNDO | SILENT | NOERRORUI | WANTNUKEWARNING
+    let rc = unsafe { SHFileOperationW(&mut op) };
+    if rc != 0 {
+        return Err(format!(
+            "Windows could not move the file to the Recycle Bin (code {rc})"
+        ));
+    }
+    if op.fAnyOperationsAborted != 0 || std::path::Path::new(path).exists() {
+        return Err("cancelled or not removed".into());
+    }
+    Ok(())
+}
+
+/// Move chosen duplicate copies to the Recycle Bin. Paths come from the backend session, at least one copy per
+/// group always stays, and a file whose size changed since the scan is refused.
+#[tauri::command(async)]
+fn trash_duplicates(
+    state: State<'_, AppState>,
+    seq: u64,
+    items: Vec<TrashItem>,
+) -> Result<TrashReply, String> {
+    let mut guard = state.dups.lock().unwrap();
+    let s = guard.as_mut().filter(|s| s.seq == seq).ok_or("stale")?;
+    let mut per_group: std::collections::HashMap<usize, std::collections::HashSet<usize>> =
+        std::collections::HashMap::new();
+    for it in &items {
+        let f = s
+            .groups
+            .get(it.group)
+            .and_then(|g| g.files.get(it.file))
+            .ok_or("file not found")?;
+        if !f.removed {
+            per_group.entry(it.group).or_default().insert(it.file);
+        }
+    }
+    for (gi, chosen) in &per_group {
+        let keep = s.groups[*gi]
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !f.removed && !chosen.contains(i))
+            .count();
+        if keep == 0 {
+            return Err("Refusing to remove every copy of a file. Keep at least one.".into());
+        }
+    }
+    let (mut trashed, mut freed, mut failed) = (0usize, 0u64, Vec::new());
+    for (gi, chosen) in per_group {
+        let mut chosen: Vec<usize> = chosen.into_iter().collect();
+        chosen.sort_unstable();
+        for fi in chosen {
+            let f = &mut s.groups[gi].files[fi];
+            let res = match std::fs::metadata(&f.path) {
+                Err(_) => Err("That file no longer exists".to_string()),
+                Ok(m) if m.len() != f.size => {
+                    Err("The file changed since the scan; scan again".to_string())
+                }
+                Ok(_) => recycle(&f.path),
+            };
+            match res {
+                Ok(()) => {
+                    f.removed = true;
+                    trashed += 1;
+                    freed += f.size;
+                }
+                Err(error) => failed.push(TrashFailure {
+                    group: gi,
+                    file: fi,
+                    error,
+                }),
+            }
+        }
+    }
+    Ok(TrashReply {
+        trashed,
+        freed,
+        failed,
+    })
+}
+
 #[tauri::command]
 fn relaunch_elevated(app: AppHandle) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -368,6 +713,7 @@ fn main() {
                 seq,
                 session: Mutex::new(None),
                 settings: Mutex::new(settings::load()),
+                dups: Mutex::new(None),
             });
             app.set_menu(menu::build(app.handle())?)?;
 
@@ -440,7 +786,12 @@ fn main() {
             settings_info,
             open_settings_folder,
             reindex,
-            open_link
+            open_link,
+            find_duplicates,
+            verify_duplicates,
+            trash_duplicates,
+            dup_reveal,
+            dup_open
         ])
         .run(tauri::generate_context!())
         .expect("error while running Buster");
