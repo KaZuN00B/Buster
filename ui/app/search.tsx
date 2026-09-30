@@ -4,7 +4,7 @@ import {
   PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchArgs, type SearchReply, type SortKey, type Status } from '../lib/api';
+import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchArgs, type SearchReply, type SortKey, type Status, type VolumeInfo } from '../lib/api';
 import { formatDate, formatInt, formatSize } from '../lib/format';
 import { ROW_HEIGHT, useSettings } from '../lib/settings';
 import { AboutDialog, FileTypesDialog, SettingsDialog, ShortcutsDialog } from './dialogs';
@@ -77,6 +77,12 @@ export function SearchScreen({ status }: { status: Status }) {
   const [sizeF, setSizeF] = useState('any');
   const [dateF, setDateF] = useState('any');
   const [view, setView] = useState<'files' | 'dups'>('files');
+  const [vols, setVols] = useState<VolumeInfo[]>([]);
+  useEffect(() => {
+    void api.getVolumes().then(setVols);
+    const sub = on.volumes(setVols);
+    return () => void sub.then((u) => u());
+  }, []);
 
   const { thumb, showPreview: preview } = settings;
   const { key: sort, desc } = settings.sort;
@@ -314,7 +320,13 @@ export function SearchScreen({ status }: { status: Status }) {
   };
 
   const busy = status.state === 'rebaselining';
-  const summary = useMemo(() => (status.state === 'ready' ? `${formatInt(status.records)} files · ${status.volumes.join(' ')} · index ${status.indexMb.toFixed(0)} MB` : null), [status]);
+  const summary = useMemo(() => {
+    if (status.state !== 'ready') return null;
+    const on_ = vols.filter((v) => v.state !== 'off');
+    const total = on_.length ? on_.reduce((t, v) => t + v.files, 0) : status.records;
+    const names = (on_.length ? on_ : []).map((v) => v.letter + (v.state === 'scanning' ? '…' : v.state === 'error' ? '!' : '')).join(' ');
+    return `${formatInt(total)} files · ${names || status.volumes.join(' ')} · index ${status.indexMb.toFixed(0)} MB`;
+  }, [status, vols]);
   const selRow = sel >= 0 ? rowAt(sel) : undefined;
 
   const viewProps = {

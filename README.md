@@ -20,6 +20,7 @@
 
 ## Features
 
+- **Every drive.** Fixed NTFS drives are read straight from the file table. Everything else (exFAT, FAT32, ReFS, USB sticks, SD cards, optionally mapped network drives) is walked folder by folder and then watched for changes. Drives appear when plugged in and disappear when removed; Settings > Drives lets you switch any drive off.
 - **Instant results.** Buster builds its index by parsing the NTFS master file table (MFT) and stays current by reading the USN change journal. Searching 1.4 million files takes 1 to 3 ms on the development machine.
 - **Live.** Creating, renaming or deleting a file shows up in results in about 30 ms. If the journal is reset, Buster detects it and re-indexes instead of going stale.
 - **Thumbnails.** Photos, videos and PDFs get real previews from the same Windows providers Explorer uses, with file-type icons as a fallback.
@@ -48,13 +49,13 @@ The screenshots use generated sample files, not real user data.
 2. The installer is **not code-signed yet**, so Windows SmartScreen will warn you: choose *More info*, then *Run anyway*. You can verify the download against the SHA-256 checksum published with each release.
 3. Start Buster. It needs administrator rights to read the MFT; if you start it normally it shows a screen with a **Restart as administrator** button.
 
-**Requirements:** Windows 10 or 11 (x64), NTFS fixed drives, Microsoft Edge WebView2 runtime (preinstalled on Windows 11; the installer fetches it if missing).
+**Requirements:** Windows 10 or 11 (x64), Microsoft Edge WebView2 runtime (preinstalled on Windows 11; the installer fetches it if missing).
 
 ## Usage
 
 | Do this | To get this |
 |---|---|
-| Start Buster | Lists every file and folder on your NTFS drives in name order; filters and sorting apply to the list |
+| Start Buster | Lists every file and folder on your drives in name order; filters and sorting apply to the list |
 | Type in the search box | Results update on every keystroke |
 | `report pdf` | Files whose names contain both `report` and `pdf` |
 | `users\ .png` | PNG files whose path contains `users\` |
@@ -75,6 +76,7 @@ flowchart LR
   MFT[(NTFS MFT)] -->|raw volume read| NTFS[buster-ntfs<br/>parse + USN watcher]
   USN[(USN journal)] --> NTFS
   NTFS --> ENG[buster-engine<br/>scan, watch, sessions]
+  WALK[buster-walk<br/>folder walk + change watcher<br/>exFAT, FAT32, USB, network] --> ENG
   ENG --> CORE[buster-core<br/>arena index + SIMD scan<br/>RCU overlay]
   CORE --> APP[Tauri app<br/>IPC + events]
   THUMB[buster-thumb<br/>shell thumbnails] --> APP
@@ -132,7 +134,8 @@ Tips:
 |---|---|
 | `crates/buster-core` | Index, search, file kinds (pure Rust, platform independent) |
 | `crates/buster-ntfs` | MFT scan, USN journal watcher, privilege detection (Windows) |
-| `crates/buster-engine` | Scan orchestration, re-baselining, search sessions |
+| `crates/buster-walk` | Folder-walking indexer and change watcher for drives without an MFT (Windows) |
+| `crates/buster-engine` | Scan orchestration, drive hot-plug, re-baselining, search sessions |
 | `crates/buster-thumb` | Shell thumbnails as PNG (Windows) |
 | `src-tauri` | Tauri v2 desktop app, IPC commands, `bthumb://` thumbnail protocol |
 | `ui` | Next.js (static export) interface |
@@ -143,7 +146,7 @@ Tips:
 
 Working today: MFT scan, live USN updates, journal-reset recovery, search, thumbnails, filters, scaling, preview pane, installer.
 
-Not done yet (see [docs/ROADMAP.md](docs/ROADMAP.md)): a background service so the UI does not need elevation, a saved index for instant startup, name-ordered default results, content search, OCR, natural-language queries, and remote sources (S3, Tailscale). Only NTFS fixed drives are indexed; ReFS, exFAT and network drives are not.
+Not done yet (see [docs/ROADMAP.md](docs/ROADMAP.md)): a background service so the UI does not need elevation, a saved index for instant startup, name-ordered default results, content search, OCR, natural-language queries, and remote sources (S3, Tailscale). Drives other than fixed NTFS are walked rather than read from a file table, so very large ones index more slowly.
 
 Known limitations: the installer and binaries are unsigned; default result order is index order (click a column header or use the sort menu); path-only searches are slower than name searches (the per-directory path cache is planned); Office files show content previews only when Office's thumbnail handler is installed.
 

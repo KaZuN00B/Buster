@@ -5,7 +5,7 @@ Ordered by expected value. Nothing here is a promise; see open issues for progre
 ## Phases (current plan)
 1. **Make it yours** (done): menu bar, settings file, themes, custom file types, file-type catalog.
 2. **Find and clean** (done; the duplicate list shows the 2000 largest groups, paging is planned): duplicate finder (newest kept, Recycle Bin only), size and date filters, largest files.
-3. **Every drive**: USB, exFAT, FAT32 and network drives, drives that come and go.
+3. **Every drive** (done): USB, exFAT, FAT32 and network drives, drives that come and go.
 4. **Docs and release**: user guide, screenshots, v0.2.0.
 
 ## Next

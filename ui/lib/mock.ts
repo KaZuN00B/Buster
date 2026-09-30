@@ -1,5 +1,5 @@
 // Browser-only test backend: `next dev` then open /?mock. Not used inside the Tauri app (MOCK is false there).
-import type { DupReply, ExtStat, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
+import type { VolumeInfo, DupReply, ExtStat, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 
 export const MOCK = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(window.location.search).has('mock');
@@ -16,6 +16,12 @@ const rowAt = (i: number): Row => {
 };
 
 let current: number[] = [];
+const MOCK_VOLUMES: VolumeInfo[] = [
+  { letter: 'C:', label: 'Windows', fs: 'NTFS', kind: 'fixed', method: 'mft', state: 'ready', files: 187_000, message: '' },
+  { letter: 'D:', label: 'Data', fs: 'exFAT', kind: 'fixed', method: 'walk', state: 'ready', files: 10_500, message: '' },
+  { letter: 'E:', label: 'USB STICK', fs: 'FAT32', kind: 'removable', method: 'walk', state: 'scanning', files: 2_300, message: '' },
+  { letter: 'Z:', label: '', fs: '', kind: 'network', method: 'walk', state: 'off', files: 0, message: '' },
+];
 let seq = 0;
 let dupSeq = 1000;
 const listeners: { count: ((c: { seq: number; total: number }) => void)[] } = { count: [] };
@@ -73,6 +79,7 @@ export const mock = {
       }
       return [...m.values()].sort((a, b) => b.count - a.count);
     },
+    getVolumes: async (): Promise<VolumeInfo[]> => MOCK_VOLUMES,
     getSettings: async (): Promise<Settings> => {
       try {
         return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('buster.mock.settings') ?? '{}') };
@@ -121,6 +128,10 @@ export const mock = {
       return () => {};
     },
     indexChanged: async (f: () => void) => {
+      void f;
+      return () => {};
+    },
+    volumes: async (f: (v: VolumeInfo[]) => void) => {
       void f;
       return () => {};
     },

@@ -46,6 +46,28 @@ impl Default for SortPref {
     }
 }
 
+/// Which drives Buster indexes. Fixed drives are on unless excluded by letter.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Drives {
+    /// USB sticks, SD cards and other removable drives.
+    pub removable: bool,
+    /// Mapped network drives (slower, off by default).
+    pub network: bool,
+    /// Drive letters switched off, for example `["D"]`.
+    pub excluded: Vec<String>,
+}
+
+impl Default for Drives {
+    fn default() -> Self {
+        Drives {
+            removable: true,
+            network: false,
+            excluded: Vec::new(),
+        }
+    }
+}
+
 /// A file type the user defined: a name and a list of extensions, shown as a filter chip.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -73,6 +95,7 @@ pub struct Settings {
     /// Built-in filter chips the user hid (ids such as "photos").
     pub hidden_filters: Vec<String>,
     pub custom_types: Vec<CustomType>,
+    pub drives: Drives,
 }
 
 impl Default for Settings {
@@ -88,6 +111,7 @@ impl Default for Settings {
             sort: SortPref::default(),
             hidden_filters: Vec::new(),
             custom_types: Vec::new(),
+            drives: Drives::default(),
         }
     }
 }
@@ -165,6 +189,18 @@ impl Settings {
             }
         }
         self.custom_types = types;
+        let mut letters: Vec<String> = self
+            .drives
+            .excluded
+            .iter()
+            .filter_map(|d| {
+                let d = d.trim().trim_end_matches(':').to_ascii_uppercase();
+                (d.len() == 1 && d.chars().all(|c| c.is_ascii_uppercase())).then_some(d)
+            })
+            .collect();
+        letters.sort();
+        letters.dedup();
+        self.drives.excluded = letters;
         self
     }
 }
@@ -273,6 +309,21 @@ mod tests {
         );
         assert_eq!(s.sort.key, "none");
         assert_eq!(s.hidden_filters, vec!["photos"]);
+    }
+
+    #[test]
+    fn drive_letters_are_normalised() {
+        let mut s = Settings::default();
+        s.drives.excluded = vec![
+            "e:".into(),
+            " D ".into(),
+            "E".into(),
+            "CC".into(),
+            "1".into(),
+            "".into(),
+        ];
+        assert_eq!(s.sanitize().drives.excluded, vec!["D", "E"]);
+        assert!(Settings::default().drives.removable && !Settings::default().drives.network);
     }
 
     #[test]

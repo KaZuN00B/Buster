@@ -5,7 +5,9 @@ mod settings;
 mod thumb;
 
 use buster_core::DupOpts;
-use buster_engine::{filetime_to_unix_ms, Engine, Filters, Row, Session, SortKey, Status};
+use buster_engine::{
+    filetime_to_unix_ms, DriveConfig, Engine, Filters, Row, Session, SortKey, Status, VolumeInfo,
+};
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
@@ -190,6 +192,24 @@ fn extension_stats(state: State<'_, AppState>) -> Vec<ExtDto> {
         .collect()
 }
 
+fn drive_config(s: &settings::Settings) -> DriveConfig {
+    DriveConfig {
+        removable: s.drives.removable,
+        network: s.drives.network,
+        excluded: s
+            .drives
+            .excluded
+            .iter()
+            .filter_map(|d| d.bytes().next())
+            .collect(),
+    }
+}
+
+#[tauri::command]
+fn get_volumes(state: State<'_, AppState>) -> Vec<VolumeInfo> {
+    state.engine.volumes()
+}
+
 #[tauri::command]
 fn get_settings(state: State<'_, AppState>) -> settings::Settings {
     state.settings.lock().unwrap().clone()
@@ -205,6 +225,7 @@ fn set_settings(
     let clean = settings.sanitize();
     settings::save(&clean)?;
     *state.settings.lock().unwrap() = clean.clone();
+    state.engine.set_drive_config(drive_config(&clean));
     let _ = app.emit("settings-changed", &clean);
     Ok(clean)
 }
@@ -700,11 +721,17 @@ fn main() {
                     let _ = handle_t.emit("index-changed", ());
                 }
             });
+            let initial = settings::load();
+            let vol_handle = app.handle().clone();
             let engine = Engine::start(
+                drive_config(&initial),
                 move |s| {
                     let _ = handle.emit("engine-status", s);
                 },
                 move || dirty.store(true, Ordering::Relaxed),
+                move |v| {
+                    let _ = vol_handle.emit("volumes-changed", v);
+                },
             );
             let seq = Arc::new(AtomicU64::new(0));
             app.manage(AppState {
@@ -712,7 +739,7 @@ fn main() {
                 pool: thumb::Pool::new(seq.clone()),
                 seq,
                 session: Mutex::new(None),
-                settings: Mutex::new(settings::load()),
+                settings: Mutex::new(initial),
                 dups: Mutex::new(None),
             });
             app.set_menu(menu::build(app.handle())?)?;
@@ -787,6 +814,7 @@ fn main() {
             open_settings_folder,
             reindex,
             open_link,
+            get_volumes,
             find_duplicates,
             verify_duplicates,
             trash_duplicates,

@@ -262,6 +262,11 @@ impl Generation {
         self.attrs(g) & ATTR_DIR != 0
     }
 
+    pub fn ctime(&self, g: u32) -> u64 {
+        let (s, i) = self.parts(g);
+        s.ctime[i as usize]
+    }
+
     pub fn volume(&self, g: u32) -> u8 {
         let (s, i) = self.parts(g);
         s.volume[i as usize]
@@ -522,6 +527,40 @@ impl Generation {
             + self.overlay.scan_count(d, &|i| check(nb + i))
     }
 
+    /// Push every live record of the volumes not in `drop` into `b`. Names are borrowed from this generation, so
+    /// copying 1M+ records allocates no strings.
+    pub fn push_live_except(&self, drop: &[u8], b: &mut Builder) {
+        for g in 0..(self.nb() as usize + self.overlay.len()) as u32 {
+            let v = self.volume(g);
+            if (g < self.nb() && self.is_dead(g)) || drop.contains(&v) {
+                continue;
+            }
+            let parent_id = self
+                .parent_of(g)
+                .map_or_else(|| self.file_id(g), |p| self.file_id(p));
+            b.push(&FileRecord {
+                volume: v,
+                file_id: self.file_id(g),
+                parent_id,
+                name: self.name(g),
+                size: self.size(g),
+                mtime: self.mtime(g),
+                ctime: self.ctime(g),
+                attrs: self.attrs(g),
+            });
+        }
+    }
+
+    /// A new base snapshot of everything live in this generation, minus the volumes in `drop`, plus `add`.
+    pub fn rebuild_with(&self, drop: &[u8], add: &[OwnedRecord]) -> Snapshot {
+        let mut b = Builder::with_capacity(self.len() + add.len(), 24);
+        self.push_live_except(drop, &mut b);
+        for r in add {
+            b.push(&r.as_ref());
+        }
+        b.finish()
+    }
+
     /// File-type catalog: every extension with its file count and total bytes (folders excluded), most files first.
     pub fn extension_stats(&self) -> Vec<ExtStat> {
         let mut map: HashMap<Vec<u8>, (u64, u64)> = HashMap::new();
@@ -635,6 +674,26 @@ impl Index {
 
     pub fn load(&self) -> Arc<Generation> {
         self.cur.load_full()
+    }
+
+    /// Replace all records of one volume (drive plugged in, rescanned or removed with an empty list) without
+    /// touching the others. Holds the writer lock, so concurrent journal batches wait instead of being lost.
+    pub fn replace_volume(&self, volume: u8, records: Vec<OwnedRecord>) {
+        let mut pending = self.pending.lock().unwrap();
+        let snap = self.cur.load().rebuild_with(&[volume], &records);
+        pending.clear();
+        self.cur
+            .store(Arc::new(build_generation(Arc::new(snap), &pending)));
+    }
+
+    /// `b` holds freshly scanned records for the volumes in `replace`; every other volume is carried over from the
+    /// live index. Used when the NTFS volumes are rescanned while walked drives (USB, network) stay in place.
+    pub fn rebase_builder(&self, mut b: Builder, replace: &[u8]) {
+        let mut pending = self.pending.lock().unwrap();
+        self.cur.load().push_live_except(replace, &mut b);
+        pending.clear();
+        self.cur
+            .store(Arc::new(build_generation(Arc::new(b.finish()), &pending)));
     }
 
     /// Replace everything with a freshly scanned snapshot (re-baseline after journal invalidation).
@@ -863,6 +922,90 @@ mod tests {
         assert_eq!(get("pdf"), Some((1, 1)));
         assert_eq!(get("epub"), Some((1, 1)));
         assert!(get("2").is_none(), "folders excluded from the catalog");
+    }
+
+    #[test]
+    fn replace_volume_adds_swaps_and_removes_one_drive() {
+        let idx = Index::new(base());
+        let usb = |n: u64, name: &str, parent: u64, attrs: u32| OwnedRecord {
+            volume: b'E',
+            ..rec(n, parent, name, attrs)
+        };
+        let files = vec![
+            usb(5, ".", 5, ATTR_DIR),
+            usb(100, "Photos", 5, ATTR_DIR),
+            usb(101, "beach.jpg", 100, 0),
+        ];
+        idx.replace_volume(b'E', files);
+        let g = idx.load();
+        assert_eq!(g.len(), 5 + 3);
+        let hit = g.search_first(&Query::parse("beach"), 1)[0];
+        assert_eq!(g.path(hit), "E:\\Photos\\beach.jpg");
+        assert_eq!(
+            g.path(g.search_first(&Query::parse("report"), 1)[0]),
+            "C:\\Users\\Admin\\report.pdf",
+            "other drive intact"
+        );
+        // journal-style update on C: while E: exists
+        idx.apply(vec![((b'C', 13), vec![])]);
+        // the drive is rescanned: old records replaced
+        idx.replace_volume(
+            b'E',
+            vec![usb(5, ".", 5, ATTR_DIR), usb(200, "new.txt", 5, 0)],
+        );
+        let g = idx.load();
+        assert_eq!(g.len(), 4 + 2, "C lost notes.txt, E has 2 records");
+        assert_eq!(g.search_count(&Query::parse("beach")), 0);
+        assert_eq!(g.search_count(&Query::parse("new.txt")), 1);
+        // unplugged: drive removed, C: unaffected
+        idx.replace_volume(b'E', vec![]);
+        let g = idx.load();
+        assert_eq!(g.len(), 4);
+        assert_eq!(g.search_count(&Query::parse("report")), 1);
+    }
+
+    #[test]
+    fn rebase_builder_replaces_only_the_named_volumes() {
+        let idx = Index::new(base());
+        let usb = OwnedRecord {
+            volume: b'E',
+            ..rec(300, 5, "keep-me.txt", 0)
+        };
+        idx.replace_volume(
+            b'E',
+            vec![
+                OwnedRecord {
+                    volume: b'E',
+                    ..rec(5, 5, ".", ATTR_DIR)
+                },
+                usb,
+            ],
+        );
+        // C: is rescanned and now contains different files; E: must survive untouched
+        let mut b = Builder::default();
+        for r in [
+            rec(5, 5, ".", ATTR_DIR),
+            rec(10, 5, "Fresh", ATTR_DIR),
+            rec(11, 10, "new.doc", 0),
+        ] {
+            b.push(&r.as_ref());
+        }
+        idx.rebase_builder(b, &[b'C']);
+        let g = idx.load();
+        assert_eq!(g.search_count(&Query::parse("keep-me")), 1);
+        assert_eq!(
+            g.search_count(&Query::parse("report")),
+            0,
+            "old C: content gone"
+        );
+        assert_eq!(
+            g.path(g.search_first(&Query::parse("new.doc"), 1)[0]),
+            "C:\\Fresh\\new.doc"
+        );
+        assert_eq!(
+            g.path(g.search_first(&Query::parse("keep-me"), 1)[0]),
+            "E:\\keep-me.txt"
+        );
     }
 
     #[test]

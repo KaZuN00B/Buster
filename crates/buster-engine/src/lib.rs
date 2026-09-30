@@ -1,10 +1,13 @@
-//! Buster engine: owns the live index, scans NTFS volumes, keeps them current from the USN journal.
-//! Reusable by the UI process now and by the `buster-indexd` service later (ADR D1).
+//! Buster engine: owns the live index. NTFS fixed drives are read from the MFT and kept current from the USN journal;
+//! every other drive (exFAT, FAT32, ReFS, USB sticks, optionally network shares) is walked and watched, and appears and
+//! disappears as it is plugged in or removed. Reusable by the UI process now and by a service later (ADR D1).
 
-use buster_core::{Builder, ExtStat, Generation, Index, Query, Snapshot};
+use buster_core::{Builder, ExtStat, Generation, Index, Query};
 use buster_ntfs::{JournalState, NtfsError, Volume, WatchEnd};
+use buster_walk::{DriveInfo, DriveKind};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -29,7 +32,7 @@ pub enum Status {
         scan_secs: f64,
         volumes: Vec<String>,
     },
-    /// Journal invalid or wrapped; full re-scan in progress.
+    /// Journal invalid or wrapped, or a drive was added or removed; re-scan in progress.
     Rebaselining {
         reason: String,
     },
@@ -38,29 +41,114 @@ pub enum Status {
     },
 }
 
+/// One drive as shown in the UI.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeInfo {
+    /// `E:`
+    pub letter: String,
+    pub label: String,
+    pub fs: String,
+    /// fixed | removable | network
+    pub kind: String,
+    /// mft | walk
+    pub method: String,
+    /// pending | scanning | ready | error | off
+    pub state: String,
+    pub files: u64,
+    pub message: String,
+}
+
+/// Which drives Buster indexes. Fixed drives are always included unless excluded by letter.
+#[derive(Debug, Clone)]
+pub struct DriveConfig {
+    pub removable: bool,
+    pub network: bool,
+    /// Drive letters (ASCII, upper case) the user switched off.
+    pub excluded: Vec<u8>,
+}
+
+impl Default for DriveConfig {
+    fn default() -> Self {
+        DriveConfig {
+            removable: true,
+            network: false,
+            excluded: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plan {
+    /// Fixed NTFS: read the MFT.
+    Mft,
+    /// Everything else that is switched on: walk the folders.
+    Walk,
+    Off,
+}
+
+fn plan(d: &DriveInfo, cfg: &DriveConfig) -> Plan {
+    if cfg.excluded.contains(&d.letter) {
+        return Plan::Off;
+    }
+    match d.kind {
+        DriveKind::Fixed if d.fs.eq_ignore_ascii_case("NTFS") => Plan::Mft,
+        DriveKind::Fixed => Plan::Walk,
+        DriveKind::Removable if cfg.removable => Plan::Walk,
+        DriveKind::Remote if cfg.network => Plan::Walk,
+        _ => Plan::Off,
+    }
+}
+
+#[derive(Clone, Default)]
+struct Runtime {
+    state: String,
+    files: u64,
+    message: String,
+}
+
 pub struct Engine {
     index: OnceLock<Arc<Index>>,
     status: Mutex<Status>,
     on_status: Box<dyn Fn(&Status) + Send + Sync>,
     on_change: Box<dyn Fn() + Send + Sync>,
+    on_volumes: Box<dyn Fn(&[VolumeInfo]) + Send + Sync>,
     stop: AtomicBool,
     rescan: AtomicBool,
+    config: Mutex<DriveConfig>,
+    /// Drive letters currently served from the MFT.
+    mft: Mutex<Vec<u8>>,
+    runtime: Mutex<HashMap<u8, Runtime>>,
+    present: Mutex<Vec<DriveInfo>>,
+    volumes: Mutex<Vec<VolumeInfo>>,
+    /// Running folder-walk sources and their stop flags.
+    walkers: Mutex<HashMap<u8, Arc<AtomicBool>>>,
 }
 
 impl Engine {
     /// Spawns the background scan/watch thread and returns immediately.
-    /// `on_change` fires after every applied journal batch (callers should coalesce).
+    /// `on_change` fires after every applied change batch (callers should coalesce); `on_volumes` whenever the
+    /// list of drives or their state changes.
     pub fn start(
+        config: DriveConfig,
         on_status: impl Fn(&Status) + Send + Sync + 'static,
         on_change: impl Fn() + Send + Sync + 'static,
+        on_volumes: impl Fn(&[VolumeInfo]) + Send + Sync + 'static,
     ) -> Arc<Engine> {
         let e = Arc::new(Engine {
             index: OnceLock::new(),
             status: Mutex::new(Status::Starting),
             on_status: Box::new(on_status),
             on_change: Box::new(on_change),
+            on_volumes: Box::new(on_volumes),
             stop: AtomicBool::new(false),
             rescan: AtomicBool::new(false),
+            config: Mutex::new(config),
+            mft: Mutex::new(Vec::new()),
+            runtime: Mutex::new(HashMap::new()),
+            present: Mutex::new(Vec::new()),
+            volumes: Mutex::new(Vec::new()),
+            walkers: Mutex::new(HashMap::new()),
         });
         let e2 = e.clone();
         std::thread::Builder::new()
@@ -74,7 +162,16 @@ impl Engine {
         self.status.lock().unwrap().clone()
     }
 
-    /// Ask the engine to rebuild the whole index now (menu: Re-index).
+    pub fn volumes(&self) -> Vec<VolumeInfo> {
+        self.volumes.lock().unwrap().clone()
+    }
+
+    /// Change which drives are indexed; takes effect within a couple of seconds.
+    pub fn set_drive_config(&self, cfg: DriveConfig) {
+        *self.config.lock().unwrap() = cfg;
+    }
+
+    /// Ask the engine to rebuild the NTFS part of the index now (menu: Re-index).
     pub fn rescan(&self) {
         self.rescan.store(true, Ordering::Relaxed);
     }
@@ -88,6 +185,9 @@ impl Engine {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        for s in self.walkers.lock().unwrap().values() {
+            s.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Current searchable generation, None until the first scan finishes.
@@ -100,21 +200,89 @@ impl Engine {
         (self.on_status)(&s);
     }
 
+    fn set_runtime(&self, letter: u8, state: &str, files: u64, message: &str) {
+        self.runtime.lock().unwrap().insert(
+            letter,
+            Runtime {
+                state: state.into(),
+                files,
+                message: message.into(),
+            },
+        );
+        self.refresh_volumes();
+    }
+
+    /// Recompute the drive list from what is plugged in and what each drive is doing; notify only on change.
+    fn refresh_volumes(&self) {
+        let (present, cfg) = (
+            self.present.lock().unwrap().clone(),
+            self.config.lock().unwrap().clone(),
+        );
+        let rt = self.runtime.lock().unwrap().clone();
+        let list: Vec<VolumeInfo> = present
+            .iter()
+            .map(|d| {
+                let p = plan(d, &cfg);
+                let r = rt.get(&d.letter).cloned().unwrap_or_default();
+                VolumeInfo {
+                    letter: format!("{}:", d.letter as char),
+                    label: d.label.clone(),
+                    fs: d.fs.clone(),
+                    kind: match d.kind {
+                        DriveKind::Fixed => "fixed",
+                        DriveKind::Removable => "removable",
+                        DriveKind::Remote => "network",
+                    }
+                    .into(),
+                    method: if p == Plan::Mft { "mft" } else { "walk" }.into(),
+                    state: if p == Plan::Off {
+                        "off".into()
+                    } else if r.state.is_empty() {
+                        "pending".into()
+                    } else {
+                        r.state
+                    },
+                    files: if p == Plan::Off { 0 } else { r.files },
+                    message: if p == Plan::Off {
+                        String::new()
+                    } else {
+                        r.message
+                    },
+                }
+            })
+            .collect();
+        let mut cur = self.volumes.lock().unwrap();
+        if *cur != list {
+            *cur = list.clone();
+            drop(cur);
+            (self.on_volumes)(&list);
+        }
+    }
+
+    fn mft_candidates(&self) -> Vec<u8> {
+        let cfg = self.config.lock().unwrap().clone();
+        let present = buster_walk::drives();
+        *self.present.lock().unwrap() = present.clone();
+        present
+            .iter()
+            .filter(|d| plan(d, &cfg) == Plan::Mft)
+            .map(|d| d.letter)
+            .collect()
+    }
+
     fn run(self: Arc<Self>) {
+        let mut first = true;
         loop {
             if !buster_ntfs::is_elevated() {
                 self.set(Status::NeedsElevation);
                 return;
             }
             let t0 = Instant::now();
-            let letters = buster_ntfs::ntfs_volumes();
-            if letters.is_empty() {
-                self.set(Status::Error {
-                    message: "No fixed NTFS volumes found".into(),
-                });
-                return;
+            let letters = self.mft_candidates();
+            for &l in &letters {
+                self.set_runtime(l, "scanning", 0, "");
             }
-            let (snap, journals) = match self.scan_all(&letters) {
+            let (b, journals, counts) = match self.scan_all(&letters, first) {
                 Ok(s) => s,
                 Err(NtfsError::NeedsElevation) => {
                     self.set(Status::NeedsElevation);
@@ -127,21 +295,38 @@ impl Engine {
                     return;
                 }
             };
-            let records = snap.len() as u64;
-            let mb = snap.heap_bytes() as f64 / 1e6;
+            let records = b.len() as u64;
+            let replace: Vec<u8> = {
+                let mut r = self.mft.lock().unwrap().clone();
+                r.extend(&letters);
+                r
+            };
             match self.index.get() {
-                Some(i) => i.rebase(snap),
+                Some(i) => i.rebase_builder(b, &replace),
                 None => {
-                    let _ = self.index.set(Arc::new(Index::new(snap)));
+                    let _ = self.index.set(Arc::new(Index::new(b.finish())));
                 }
+            }
+            *self.mft.lock().unwrap() = letters.clone();
+            for (l, n) in letters.iter().zip(&counts) {
+                self.set_runtime(*l, "ready", *n, "");
             }
             let index = self.index.get().unwrap().clone();
             self.set(Status::Ready {
                 records,
-                index_mb: mb,
+                index_mb: index.load().heap_bytes() as f64 / 1e6,
                 scan_secs: t0.elapsed().as_secs_f64(),
                 volumes: letters.iter().map(|&c| format!("{}:", c as char)).collect(),
             });
+            (self.on_change)();
+            if first {
+                first = false;
+                let me = self.clone();
+                std::thread::Builder::new()
+                    .name("buster-drives".into())
+                    .spawn(move || me.monitor())
+                    .expect("spawn drive monitor");
+            }
 
             // One watcher thread per volume; any invalidation ends them all and triggers a re-baseline.
             let run_stop = Arc::new(AtomicBool::new(false));
@@ -188,7 +373,7 @@ impl Engine {
             let manual = self.rescan.swap(false, Ordering::Relaxed);
             let reason = invalid.lock().unwrap().take().unwrap_or_else(|| {
                 if manual {
-                    "manual re-index".into()
+                    "drives changed or manual re-index".into()
                 } else {
                     "watcher stopped".into()
                 }
@@ -197,15 +382,25 @@ impl Engine {
         }
     }
 
-    fn scan_all(&self, letters: &[u8]) -> Result<(Snapshot, Vec<JournalState>), NtfsError> {
+    /// Scan the MFT of every letter into one Builder (not yet finished, so walked drives can be merged in).
+    #[allow(clippy::type_complexity)]
+    fn scan_all(
+        &self,
+        letters: &[u8],
+        report: bool,
+    ) -> Result<(Builder, Vec<JournalState>, Vec<u64>), NtfsError> {
         let mut b = Builder::with_capacity(1_000_000, 24);
-        let mut journals = Vec::new();
+        let (mut journals, mut counts) = (Vec::new(), Vec::new());
         for (n, &letter) in letters.iter().enumerate() {
             let mut vol = Volume::open(letter)?;
             let last = Mutex::new(Instant::now() - Duration::from_secs(1));
             let name = format!("{}:", letter as char);
             let (vt, vn) = (letters.len() as u32, n as u32);
+            let before = b.len();
             let j = vol.scan(&mut b, &|done, total| {
+                if !report {
+                    return;
+                }
                 let mut l = last.lock().unwrap();
                 if l.elapsed() > Duration::from_millis(100) {
                     *l = Instant::now();
@@ -219,8 +414,133 @@ impl Engine {
                 }
             })?;
             journals.push(j);
+            counts.push((b.len() - before) as u64);
         }
-        Ok((b.finish(), journals))
+        Ok((b, journals, counts))
+    }
+
+    /// Every couple of seconds: notice drives that appeared or vanished, start and stop folder walkers, and ask for an
+    /// NTFS rescan when the set of fixed NTFS drives changed.
+    fn monitor(self: Arc<Self>) {
+        loop {
+            for _ in 0..10 {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let cfg = self.config.lock().unwrap().clone();
+            let present = buster_walk::drives();
+            *self.present.lock().unwrap() = present.clone();
+
+            let mut want_mft: Vec<u8> = present
+                .iter()
+                .filter(|d| plan(d, &cfg) == Plan::Mft)
+                .map(|d| d.letter)
+                .collect();
+            let mut have_mft = self.mft.lock().unwrap().clone();
+            want_mft.sort_unstable();
+            have_mft.sort_unstable();
+            if want_mft != have_mft && !self.rescan.load(Ordering::Relaxed) {
+                self.rescan.store(true, Ordering::Relaxed);
+            }
+
+            let desired: Vec<&DriveInfo> = present
+                .iter()
+                .filter(|d| plan(d, &cfg) == Plan::Walk)
+                .collect();
+            {
+                let mut w = self.walkers.lock().unwrap();
+                for d in &desired {
+                    if !w.contains_key(&d.letter) {
+                        let stop = Arc::new(AtomicBool::new(false));
+                        w.insert(d.letter, stop.clone());
+                        let (me, d) = (self.clone(), (*d).clone());
+                        std::thread::Builder::new()
+                            .name(format!("buster-walk-{}", d.letter as char))
+                            .spawn(move || me.walk_source(d, stop))
+                            .expect("spawn walker");
+                    }
+                }
+                for (l, stop) in w.iter() {
+                    if !desired.iter().any(|d| d.letter == *l) {
+                        stop.store(true, Ordering::Relaxed); // unplugged or switched off: the walker removes its files
+                    }
+                }
+            }
+            self.refresh_volumes();
+        }
+    }
+
+    /// Lifetime of one walked drive: scan, put it in the index, watch it, and remove it when it goes away.
+    fn walk_source(self: Arc<Self>, d: DriveInfo, stop: Arc<AtomicBool>) {
+        let letter = d.letter;
+        let threads = match d.kind {
+            DriveKind::Remote => 16,
+            DriveKind::Removable => 4,
+            DriveKind::Fixed => 8,
+        };
+        let Some(index) = self.index.get().cloned() else {
+            self.walkers.lock().unwrap().remove(&letter);
+            return;
+        };
+        'life: while !stop.load(Ordering::Relaxed) {
+            self.set_runtime(letter, "scanning", 0, "");
+            let (progress, done) = (AtomicU64::new(0), AtomicBool::new(false));
+            let scanned = std::thread::scope(|sc| {
+                sc.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        self.set_runtime(letter, "scanning", progress.load(Ordering::Relaxed), "");
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                });
+                let r = buster_walk::scan(letter, threads, &stop, &progress);
+                done.store(true, Ordering::Relaxed);
+                r
+            });
+            let (mut tree, records) = match scanned {
+                Ok(x) => x,
+                Err(e) => {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    self.set_runtime(
+                        letter,
+                        "error",
+                        0,
+                        &format!("Could not read the drive: {e}"),
+                    );
+                    for _ in 0..50 {
+                        if stop.load(Ordering::Relaxed) {
+                            break 'life;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    continue; // retry: the share may come back, the stick may be re-seated
+                }
+            };
+            index.replace_volume(letter, records);
+            self.set_runtime(letter, "ready", tree.file_count() as u64 + 1, "");
+            (self.on_change)();
+            let end = buster_walk::watch(&mut tree, &stop, |changes, count| {
+                index.apply(changes);
+                self.set_runtime(letter, "ready", count as u64 + 1, "");
+                (self.on_change)();
+            });
+            match end {
+                buster_walk::WatchEnd::Stopped => break,
+                buster_walk::WatchEnd::Overflow => continue, // changes were lost: walk the drive again
+                buster_walk::WatchEnd::Gone(msg) => {
+                    self.set_runtime(letter, "error", 0, &msg);
+                    break;
+                }
+            }
+        }
+        index.replace_volume(letter, Vec::new());
+        self.runtime.lock().unwrap().remove(&letter);
+        self.walkers.lock().unwrap().remove(&letter);
+        self.refresh_volumes();
+        (self.on_change)();
     }
 }
 

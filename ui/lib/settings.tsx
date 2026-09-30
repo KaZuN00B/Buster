@@ -14,6 +14,7 @@ export type Settings = {
   sort: { key: SortKey; desc: boolean };
   hiddenFilters: string[];
   customTypes: CustomType[];
+  drives: { removable: boolean; network: boolean; excluded: string[] };
 };
 
 export const DEFAULT_ACCENT = '#4f46e5';
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sort: { key: 'none', desc: false },
   hiddenFilters: [],
   customTypes: [],
+  drives: { removable: true, network: false, excluded: [] },
 };
 
 export const ROW_HEIGHT = { compact: 26, comfortable: 32, spacious: 40 } as const;

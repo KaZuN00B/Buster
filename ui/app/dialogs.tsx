@@ -1,7 +1,7 @@
 'use client';
 import { Plus, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, type AppInfo, type ExtStat, type SettingsInfo } from '../lib/api';
+import { api, on, type AppInfo, type ExtStat, type SettingsInfo, type VolumeInfo } from '../lib/api';
 import { formatInt, formatSize } from '../lib/format';
 import { DEFAULT_ACCENT, useSettings, type CustomType, type Settings } from '../lib/settings';
 
@@ -74,7 +74,13 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
 
 export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTypes: () => void }) {
   const { settings: s, update, reset } = useSettings();
-  const [tab, setTab] = useState<'appearance' | 'view' | 'types' | 'data'>('appearance');
+  const [tab, setTab] = useState<'appearance' | 'view' | 'types' | 'drives' | 'data'>('appearance');
+  const [vols, setVols] = useState<VolumeInfo[]>([]);
+  useEffect(() => {
+    void api.getVolumes().then(setVols);
+    const sub = on.volumes(setVols);
+    return () => void sub.then((u) => u());
+  }, []);
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   useEffect(() => void api.settingsInfo().then(setInfo), []);
 
@@ -89,6 +95,7 @@ export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTy
             ['appearance', 'Appearance'],
             ['view', 'View'],
             ['types', 'File types'],
+            ['drives', 'Drives'],
             ['data', 'Data'],
           ] as const
         ).map(([id, text]) => (
@@ -207,6 +214,50 @@ export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTy
               </button>
             </div>
           ))}
+        </>
+      )}
+
+      {tab === 'drives' && (
+        <>
+          <p className="shint">Buster reads fixed NTFS drives from the file table and walks every other drive folder by folder, then watches it for changes. Drives you plug in appear automatically and disappear when removed.</p>
+          <div className="vols">
+            {vols.length === 0 && <p className="shint">No drives found.</p>}
+            {vols.map((v) => {
+              const letter = v.letter.replace(':', '');
+              const on_ = !s.drives.excluded.includes(letter);
+              const kindOff = (v.kind === 'removable' && !s.drives.removable) || (v.kind === 'network' && !s.drives.network);
+              return (
+                <div key={v.letter} className={'vol' + (v.state === 'off' ? ' off' : '')}>
+                  <input
+                    type="checkbox"
+                    checked={on_}
+                    onChange={(e) => update({ drives: { ...s.drives, excluded: e.target.checked ? s.drives.excluded.filter((x) => x !== letter) : [...s.drives.excluded, letter] } })}
+                    aria-label={`Index drive ${v.letter}`}
+                  />
+                  <div className="vname">
+                    <b>{v.letter}</b> {v.label || (v.kind === 'network' ? 'Network drive' : 'Local disk')}
+                    <span className="shint">
+                      {' '}
+                      {[v.fs, v.kind === 'fixed' ? '' : v.kind, v.method === 'mft' ? 'file table' : 'folder walk'].filter(Boolean).join(' · ')}
+                    </span>
+                  </div>
+                  <div className={'vstate ' + v.state}>
+                    {v.state === 'ready' && `${v.files.toLocaleString()} files`}
+                    {v.state === 'scanning' && `Indexing… ${v.files.toLocaleString()}`}
+                    {v.state === 'pending' && 'Waiting'}
+                    {v.state === 'error' && (v.message || 'Error')}
+                    {v.state === 'off' && (on_ && kindOff ? `${v.kind === 'network' ? 'Network' : 'Removable'} drives are off` : 'Not indexed')}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <Row label="Removable drives" hint="USB sticks, SD cards, external disks.">
+            <Switch on={s.drives.removable} onChange={(removable) => update({ drives: { ...s.drives, removable } })} label="Index removable drives" />
+          </Row>
+          <Row label="Network drives" hint="Mapped drives such as Z:. Indexing can be slow and is limited by the connection.">
+            <Switch on={s.drives.network} onChange={(network) => update({ drives: { ...s.drives, network } })} label="Index network drives" />
+          </Row>
         </>
       )}
 

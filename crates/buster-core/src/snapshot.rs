@@ -63,6 +63,14 @@ impl Builder {
         }
     }
 
+    pub fn len(&self) -> usize {
+        self.file_id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.file_id.is_empty()
+    }
+
     /// Returns false (record skipped) for names that are empty, contain NUL, exceed u16, or would
     /// overflow the u32 arena offset.
     pub fn push(&mut self, r: &FileRecord) -> bool {

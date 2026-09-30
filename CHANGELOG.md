@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added (Phase 3: every drive)
+- Folder-walking indexer for exFAT, FAT32, ReFS, USB and SD drives and, optionally, mapped network drives, with a live change watcher (`ReadDirectoryChangesW`) that diffs each changed folder against what is indexed, so renames, moved folders and bursts are handled. Junctions and symlinks are listed but not followed.
+- Drive hot-plug: drives that appear are indexed and drives that disappear are removed within a few seconds; a change in the set of fixed NTFS drives triggers a rescan.
+- Settings > Drives: per-drive on/off switches with state and file counts, plus switches for removable and network drives (network is off by default). The status bar lists the indexed drives.
+- File-table rescans no longer drop the records of walked drives.
+
 ### Added (Phase 2: find and clean)
 - Duplicate finder (Tools > Find duplicates, Ctrl+D): groups by name and size or by name only, skips system, AppData and developer folders unless asked, marks the newest copy, ignores hard links, optional SHA-256 verification, and moves chosen older copies to the Recycle Bin. Safety rules enforced in the backend: paths never come from the UI, at least one copy per group always stays, files whose size changed since the scan are refused, and Windows warns before any permanent deletion.
 - Size filter (over 1 MB / 10 MB / 100 MB / 1 GB, under 100 KB) and modified-date filter (today, 7 days, 30 days, last year, older than a year) that combine with text and type filters.
@@ -43,7 +49,7 @@ First public preview.
 - Binaries are unsigned (SmartScreen warning).
 - The app embeds the indexer and must run elevated; no background service yet.
 - The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
-- NTFS fixed drives only.
+- Drives other than fixed NTFS are walked, not read from a file table, so very large ones index more slowly.
 
 [Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.1.1...HEAD
 [0.1.1]: https://github.com/KaZuN00B/Buster/compare/v0.1.0...v0.1.1

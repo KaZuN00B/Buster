@@ -33,6 +33,16 @@ export type TrashReply = { trashed: number; freed: number; failed: { group: numb
 export type VerifyReply = { hashes: (string | null)[]; identical: boolean };
 export type ExtStat = { ext: string; count: number; bytes: number };
 export type SettingsInfo = { path: string; portable: boolean };
+export type VolumeInfo = {
+  letter: string;
+  label: string;
+  fs: string;
+  kind: 'fixed' | 'removable' | 'network';
+  method: 'mft' | 'walk';
+  state: 'pending' | 'scanning' | 'ready' | 'error' | 'off';
+  files: number;
+  message: string;
+};
 
 export const PAGE = 100;
 
@@ -60,6 +70,7 @@ const real = {
   open: (seq: number, pos: number) => invoke<void>('open_item', { seq, pos }),
   relaunchElevated: () => invoke<void>('relaunch_elevated'),
   extensionStats: () => invoke<ExtStat[]>('extension_stats'),
+  getVolumes: () => invoke<VolumeInfo[]>('get_volumes'),
   getSettings: () => invoke<Settings>('get_settings'),
   setSettings: (settings: Settings) => invoke<Settings>('set_settings', { settings }),
   settingsInfo: () => invoke<SettingsInfo>('settings_info'),
@@ -77,6 +88,7 @@ export const on = MOCK
       status: (f: (s: Status) => void): Promise<UnlistenFn> => listen<Status>('engine-status', (e) => f(e.payload)),
       count: (f: (c: { seq: number; total: number }) => void): Promise<UnlistenFn> => listen<{ seq: number; total: number }>('search-count', (e) => f(e.payload)),
       indexChanged: (f: () => void): Promise<UnlistenFn> => listen('index-changed', () => f()),
+      volumes: (f: (v: VolumeInfo[]) => void): Promise<UnlistenFn> => listen<VolumeInfo[]>('volumes-changed', (e) => f(e.payload)),
       menu: (f: (id: string) => void): Promise<UnlistenFn> => listen<string>('menu', (e) => f(e.payload)),
       settings: (f: (s: Settings) => void): Promise<UnlistenFn> => listen<Settings>('settings-changed', (e) => f(e.payload)),
     };

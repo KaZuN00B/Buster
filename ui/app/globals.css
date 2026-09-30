@@ -1135,3 +1135,43 @@ kbd {
 .banner.err {
   color: var(--danger);
 }
+
+/* ---- drives tab ---- */
+.vols {
+  margin: 10px 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.vol {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--border);
+}
+.vol:first-child {
+  border-top: 0;
+}
+.vol.off {
+  opacity: 0.65;
+}
+.vname {
+  flex: 1;
+  min-width: 0;
+}
+.vstate {
+  font-size: 12.5px;
+  color: var(--muted);
+  text-align: right;
+}
+.vstate.ready {
+  color: var(--ok);
+}
+.vstate.scanning {
+  color: var(--warn);
+}
+.vstate.error {
+  color: var(--danger);
+  max-width: 260px;
+}
