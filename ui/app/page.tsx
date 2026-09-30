@@ -6,8 +6,17 @@ import { fade } from '../lib/motion';
 import { ElevationScreen, ErrorScreen, FirstRun, NotInApp } from './screens';
 import { SearchScreen } from './search';
 import { MOCK } from '../lib/mock';
+import { SettingsProvider } from '../lib/settings';
 
 export default function Page() {
+  return (
+    <SettingsProvider>
+      <Screens />
+    </SettingsProvider>
+  );
+}
+
+function Screens() {
   const [status, setStatus] = useState<Status | null>(null);
   const [inApp, setInApp] = useState(true);
 

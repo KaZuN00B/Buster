@@ -1,15 +1,15 @@
 'use client';
 import {
-  AppWindow, ArrowDown, ArrowUp, Copy, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, FolderOpen, LayoutGrid,
-  List, PanelRight, Presentation, Search,
+  AppWindow, ArrowDown, ArrowUp, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, FolderOpen, LayoutGrid, List,
+  PanelRight, Presentation, Search, Settings2, Tag, X, Copy,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchReply, type SortKey, type Status } from '../lib/api';
 import { formatDate, formatInt, formatSize } from '../lib/format';
-import { MOCK } from '../lib/mock';
-import { KindIcon, GridView, ListView } from './view';
+import { ROW_HEIGHT, useSettings } from '../lib/settings';
+import { AboutDialog, FileTypesDialog, SettingsDialog, ShortcutsDialog } from './dialogs';
 import { KineticHeading } from './screens';
-
+import { GridView, KindIcon, ListView } from './view';
 
 const FILTERS = [
   { id: 'folders', label: 'Folders', icon: Folder, kinds: [KIND.folder] },
@@ -30,72 +30,53 @@ const MAX_THUMB = 320;
 const LIST_MAX = 40; // at or below this size the view is the details list, above it the thumbnail grid (like Explorer)
 const clamp = (n: number) => Math.max(MIN_THUMB, Math.min(MAX_THUMB, Math.round(n)));
 
-type Prefs = { thumb: number; preview: boolean; sort: SortKey; desc: boolean; filters: string[] };
-const DEFAULTS: Prefs = { thumb: 20, preview: false, sort: 'none', desc: false, filters: [] };
-
-function loadPrefs(): Prefs {
-  try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('buster.prefs') ?? '{}') };
-  } catch {
-    return DEFAULTS;
-  }
-}
-
-const maskOf = (ids: string[]) => FILTERS.filter((f) => ids.includes(f.id)).reduce((m, f) => f.kinds.reduce((mm, k) => mm | (1 << k), m), 0);
+type Dialog = null | 'settings' | 'types' | 'about' | 'shortcuts';
 
 export function SearchScreen({ status }: { status: Status }) {
-  const [prefs, setPrefs] = useState<Prefs>(DEFAULTS);
+  const { settings, update } = useSettings();
   const [query, setQuery] = useState('');
+  // filter ids: built-in "photos", custom type "c:<id>", one-off extension "x:<ext>"
+  const [filters, setFilters] = useState<string[]>([]);
   const [reply, setReply] = useState<SearchReply | null>(null);
   const [total, setTotal] = useState<number | null>(null);
   const [sel, setSel] = useState(-1);
   const [, bump] = useState(0);
   const [lat, setLat] = useState<{ p50: number; p95: number } | null>(null);
   const [zoomHint, setZoomHint] = useState('');
+  const [dialog, setDialog] = useState<Dialog>(null);
 
-  const { thumb, preview, sort, desc, filters } = prefs;
+  const { thumb, showPreview: preview } = settings;
+  const { key: sort, desc } = settings.sort;
   const grid = thumb > LIST_MAX;
-  const mask = useMemo(() => maskOf(filters), [filters]);
-  const patch = (p: Partial<Prefs>) => setPrefs((cur) => ({ ...cur, ...p }));
+  const rowH = ROW_HEIGHT[settings.density];
 
-  useEffect(() => setPrefs(loadPrefs()), []);
-  useEffect(() => {
-    try {
-      localStorage.setItem('buster.prefs', JSON.stringify(prefs));
-    } catch {
-      /* private mode: prefs just don't persist */
+  const mask = useMemo(() => FILTERS.filter((f) => filters.includes(f.id)).reduce((m, f) => f.kinds.reduce((mm, k) => mm | (1 << k), m), 0), [filters]);
+  const exts = useMemo(() => {
+    const out = new Set<string>();
+    for (const f of filters) {
+      if (f.startsWith('x:')) out.add(f.slice(2));
+      else if (f.startsWith('c:')) settings.customTypes.find((t) => t.id === f.slice(2))?.extensions.forEach((e) => out.add(e));
     }
-  }, [prefs]);
-
-  // browser-only demo hook (next dev, /?mock&f=photos&t=128&q=report&s=3): presets state so layouts can be screenshotted
-  useEffect(() => {
-    if (!MOCK) return;
-    const u = new URLSearchParams(location.search);
-    const f = (u.get('f') ?? '').split(',').filter(Boolean);
-    const p = { ...loadPrefs(), ...(u.get('t') ? { thumb: Number(u.get('t')) } : {}), filters: f, preview: u.has('preview') };
-    const q = u.get('q') ?? '';
-    setPrefs(p);
-    setQuery(q);
-    run(q, p.sort, p.desc, maskOf(f), performance.now()).then(() => u.has('s') && setSel(Number(u.get('s'))));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    return [...out];
+  }, [filters, settings.customTypes]);
 
   const pages = useRef(new Map<number, Row[]>());
   const inflight = useRef(new Set<number>());
   const reqId = useRef(0);
-  const counts = useRef(new Map<number, number>());
   const seqRef = useRef(0);
+  const counts = useRef(new Map<number, number>());
   const samples = useRef<number[]>([]);
-  const latest = useRef({ query, sort, desc, mask });
-  latest.current = { query, sort, desc, mask };
+  const latest = useRef({ query, sort, desc, mask, exts });
+  latest.current = { query, sort, desc, mask, exts };
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const scrollFn = useRef<(i: number) => void>(() => {});
   const colsRef = useRef(1);
 
-  const run = useCallback(async (q: string, s: SortKey, d: boolean, m: number, t0: number, live = false) => {
+  const run = useCallback(async (q: string, s: SortKey, d: boolean, m: number, e: string[], t0: number, live = false) => {
     const id = ++reqId.current;
     try {
-      const r = await api.search(q, m, s, d);
+      const r = await api.search(q, m, e, s, d);
       if (id !== reqId.current) return; // a newer keystroke superseded this search
       pages.current = new Map([[0, r.rows]]);
       inflight.current.clear();
@@ -120,6 +101,13 @@ export function SearchScreen({ status }: { status: Status }) {
     }
   }, []);
 
+  const rerun = useCallback((over: Partial<{ query: string; sort: SortKey; desc: boolean; mask: number; exts: string[] }> = {}, live = false) => {
+    const c = { ...latest.current, ...over };
+    return run(c.query, c.sort, c.desc, c.mask, c.exts, performance.now(), live);
+  }, [run]);
+
+  // push channels: exact totals, journal changes, native menu
+  const menuHandler = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     const subs = [
       on.count(({ seq, total }) => {
@@ -128,19 +116,14 @@ export function SearchScreen({ status }: { status: Status }) {
         if (counts.current.size > 8) counts.current.delete(counts.current.keys().next().value as number);
         if (seq === seqRef.current) setTotal(total);
       }),
-      on.indexChanged(() => {
-        const c = latest.current;
-        void run(c.query, c.sort, c.desc, c.mask, performance.now(), true);
-      }),
+      on.indexChanged(() => void rerun({}, true)),
+      on.menu((id) => menuHandler.current(id)),
     ];
-    // On start, list everything (name order, like a file manager) instead of an empty box. Listeners are
-    // registered first so the exact total of this first search is not missed.
-    void Promise.all(subs).then(() => {
-      const p = loadPrefs();
-      void run('', p.sort, p.desc, maskOf(p.filters), performance.now());
-    });
+    // On start, list everything (name order) instead of an empty box. Listeners are registered first so the
+    // exact total of this first search is not missed.
+    void Promise.all(subs).then(() => void rerun());
     return () => subs.forEach((p) => p.then((u) => u()));
-  }, [run]);
+  }, [rerun]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -150,16 +133,22 @@ export function SearchScreen({ status }: { status: Status }) {
   }, []);
 
   // Ctrl + mouse wheel (or trackpad pinch) and Ctrl +/-/0 scale the thumbnails, like Explorer
+  const thumbRef = useRef(thumb);
+  useEffect(() => void (thumbRef.current = thumb), [thumb]);
   const hintTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const zoom = useCallback((f: (t: number) => number) => {
-    setPrefs((cur) => {
-      const t = clamp(f(cur.thumb));
+  const zoom = useCallback(
+    (f: (t: number) => number) => {
+      const t = clamp(f(thumbRef.current));
+      thumbRef.current = t;
+      update({ thumb: t });
       setZoomHint(t > LIST_MAX ? `${t} px thumbnails` : 'Details');
       clearTimeout(hintTimer.current);
       hintTimer.current = setTimeout(() => setZoomHint(''), 900);
-      return { ...cur, thumb: t };
-    });
-  }, []);
+    },
+    [update],
+  );
+  const zoomIn = () => zoom((t) => (t <= LIST_MAX ? 96 : t * 1.15));
+  const zoomOut = () => zoom((t) => (t <= 96 ? LIST_MAX : t / 1.15));
   useEffect(() => {
     const el = panelRef.current;
     const wheel = (e: WheelEvent) => {
@@ -171,10 +160,10 @@ export function SearchScreen({ status }: { status: Status }) {
       });
     };
     const key = (e: KeyboardEvent) => {
-      if (!e.ctrlKey) return;
-      if (e.key === '=' || e.key === '+') (e.preventDefault(), zoom((t) => (t <= LIST_MAX ? 96 : t * 1.15)));
-      else if (e.key === '-') (e.preventDefault(), zoom((t) => (t <= 96 ? LIST_MAX : t / 1.15)));
-      else if (e.key === '0') (e.preventDefault(), zoom(() => DEFAULTS.thumb));
+      if (!e.ctrlKey || e.altKey) return;
+      if (e.key === '=' || e.key === '+') (e.preventDefault(), zoomIn());
+      else if (e.key === '-') (e.preventDefault(), zoomOut());
+      else if (e.key === '0') (e.preventDefault(), zoom(() => 20));
     };
     el?.addEventListener('wheel', wheel, { passive: false });
     window.addEventListener('keydown', key);
@@ -182,7 +171,7 @@ export function SearchScreen({ status }: { status: Status }) {
       el?.removeEventListener('wheel', wheel);
       window.removeEventListener('keydown', key);
     };
-  }, [zoom]);
+  }, [zoom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = reply ? Math.max(reply.known, total ?? 0) : 0;
 
@@ -212,18 +201,23 @@ export function SearchScreen({ status }: { status: Status }) {
   };
 
   const onQuery = (q: string) => {
-    const t0 = performance.now();
     setQuery(q);
-    run(q, sort, desc, mask, t0);
+    void rerun({ query: q });
   };
-  const setFilters = (f: string[]) => {
-    patch({ filters: f });
-    run(query, sort, desc, maskOf(f), performance.now());
+  const changeFilters = (f: string[]) => {
+    setFilters(f);
+    const m = FILTERS.filter((x) => f.includes(x.id)).reduce((mm, x) => x.kinds.reduce((a, k) => a | (1 << k), mm), 0);
+    const e = new Set<string>();
+    for (const id of f) {
+      if (id.startsWith('x:')) e.add(id.slice(2));
+      else if (id.startsWith('c:')) settings.customTypes.find((t) => t.id === id.slice(2))?.extensions.forEach((x) => e.add(x));
+    }
+    void rerun({ mask: m, exts: [...e] });
   };
-  const toggleFilter = (id: string) => setFilters(filters.includes(id) ? filters.filter((x) => x !== id) : [...filters, id]);
+  const toggleFilter = (id: string) => changeFilters(filters.includes(id) ? filters.filter((x) => x !== id) : [...filters, id]);
   const setSort = (s: SortKey, d: boolean) => {
-    patch({ sort: s, desc: d });
-    run(query, s, d, mask, performance.now());
+    update({ sort: { key: s, desc: d } });
+    void rerun({ sort: s, desc: d });
   };
   const cycleSort = (k: Exclude<SortKey, 'none'>) => (sort !== k ? setSort(k, false) : !desc ? setSort(k, true) : setSort('none', false));
 
@@ -231,16 +225,41 @@ export function SearchScreen({ status }: { status: Status }) {
     const step = grid ? colsRef.current : 1;
     const move = (d: number) => {
       e.preventDefault();
-      const n = Math.max(0, Math.min(count - 1, (sel < 0 ? 0 : sel + d)));
+      const n = Math.max(0, Math.min(count - 1, sel < 0 ? 0 : sel + d));
       setSel(n);
       scrollFn.current(n);
     };
     if (e.key === 'ArrowDown') move(step);
     else if (e.key === 'ArrowUp') move(-step);
-    else if (grid && e.key === 'ArrowRight' && (e.altKey || sel >= 0 && query === '')) move(1);
-    else if (grid && e.key === 'ArrowLeft' && (e.altKey || sel >= 0 && query === '')) move(-1);
+    else if (grid && e.key === 'ArrowRight' && (e.altKey || (sel >= 0 && query === ''))) move(1);
+    else if (grid && e.key === 'ArrowLeft' && (e.altKey || (sel >= 0 && query === ''))) move(-1);
     else if (e.key === 'Enter' && count > 0) act(e.ctrlKey ? 'reveal' : 'open', sel < 0 ? 0 : sel);
     else if (e.key === 'Escape') onQuery('');
+  };
+
+  // native menu bar items that the UI owns
+  menuHandler.current = (id) => {
+    const cur = sel < 0 ? 0 : sel;
+    switch (id) {
+      case 'open': return void (count > 0 && act('open', cur));
+      case 'reveal': return void (count > 0 && act('reveal', cur));
+      case 'copy_path': return copy(cur);
+      case 'focus_search': return inputRef.current?.select();
+      case 'clear_search': return onQuery('');
+      case 'view_details': return zoom(() => 20);
+      case 'view_thumbs': return zoom((t) => (t > LIST_MAX ? t : 128));
+      case 'toggle_preview': return update({ showPreview: !preview });
+      case 'zoom_in': return zoomIn();
+      case 'zoom_out': return zoomOut();
+      case 'zoom_reset': return zoom(() => 20);
+      case 'theme_system': return update({ theme: 'system' });
+      case 'theme_light': return update({ theme: 'light' });
+      case 'theme_dark': return update({ theme: 'dark' });
+      case 'file_types': return setDialog('types');
+      case 'settings': return setDialog('settings');
+      case 'shortcuts': return setDialog('shortcuts');
+      case 'about': return setDialog('about');
+    }
   };
 
   const busy = status.state === 'rebaselining';
@@ -263,6 +282,11 @@ export function SearchScreen({ status }: { status: Status }) {
     },
   };
 
+  const cols = settings.columns;
+  const colTemplate = ['minmax(160px, 2fr)', cols.path && 'minmax(180px, 3fr)', cols.size && '92px', cols.modified && '150px'].filter(Boolean).join(' ');
+  const visibleFilters = FILTERS.filter((f) => !settings.hiddenFilters.includes(f.id));
+  const adhoc = filters.filter((f) => f.startsWith('x:'));
+
   return (
     <div className="app">
       <div className="header glass">
@@ -284,19 +308,37 @@ export function SearchScreen({ status }: { status: Status }) {
             aria-label="Search files"
           />
         </div>
+        <button className="iconbtn" title="Settings (Ctrl+,)" aria-label="Settings" onClick={() => setDialog('settings')}>
+          <Settings2 size={18} />
+        </button>
       </div>
 
       <div className="toolbar glass">
         <div className="chips" role="group" aria-label="Filter by type">
-          <button className={'fchip' + (filters.length === 0 ? ' on' : '')} onClick={() => setFilters([])}>
+          <button className={'fchip' + (filters.length === 0 ? ' on' : '')} onClick={() => changeFilters([])}>
             All
           </button>
-          {FILTERS.map((f) => (
+          {visibleFilters.map((f) => (
             <button key={f.id} className={'fchip' + (filters.includes(f.id) ? ' on' : '')} aria-pressed={filters.includes(f.id)} onClick={() => toggleFilter(f.id)}>
               <f.icon size={14} />
               {f.label}
             </button>
           ))}
+          {settings.customTypes.map((t) => (
+            <button key={t.id} className={'fchip' + (filters.includes(`c:${t.id}`) ? ' on' : '')} aria-pressed={filters.includes(`c:${t.id}`)} title={t.extensions.map((e) => `.${e}`).join(' ')} onClick={() => toggleFilter(`c:${t.id}`)}>
+              <Tag size={14} />
+              {t.name}
+            </button>
+          ))}
+          {adhoc.map((f) => (
+            <button key={f} className="fchip on adhoc" onClick={() => toggleFilter(f)} title="Remove this filter">
+              .{f.slice(2)}
+              <X size={12} />
+            </button>
+          ))}
+          <button className="fchip" onClick={() => setDialog('types')} title="Browse every file type (Ctrl+T)">
+            More types…
+          </button>
         </div>
         <div className="controls">
           <select className="select" value={sort} onChange={(e) => setSort(e.target.value as SortKey, desc)} aria-label="Sort by">
@@ -310,10 +352,10 @@ export function SearchScreen({ status }: { status: Status }) {
             {desc ? <ArrowDown size={16} /> : <ArrowUp size={16} />}
           </button>
           <span className="sep" />
-          <button className={'iconbtn' + (!grid ? ' on' : '')} title="Details" onClick={() => patch({ thumb: 20 })}>
+          <button className={'iconbtn' + (!grid ? ' on' : '')} title="Details" onClick={() => zoom(() => 20)}>
             <List size={16} />
           </button>
-          <button className={'iconbtn' + (grid ? ' on' : '')} title="Thumbnails (Ctrl + scroll to resize)" onClick={() => patch({ thumb: grid ? thumb : 128 })}>
+          <button className={'iconbtn' + (grid ? ' on' : '')} title="Thumbnails (Ctrl + scroll to resize)" onClick={() => zoom((t) => (t > LIST_MAX ? t : 128))}>
             <LayoutGrid size={16} />
           </button>
           <input
@@ -326,16 +368,16 @@ export function SearchScreen({ status }: { status: Status }) {
             aria-label="Thumbnail size"
             title="Thumbnail size (Ctrl + scroll)"
           />
-          <button className={'iconbtn' + (preview ? ' on' : '')} title="Preview pane" onClick={() => patch({ preview: !preview })}>
+          <button className={'iconbtn' + (preview ? ' on' : '')} title="Preview pane (Ctrl+P)" onClick={() => update({ showPreview: !preview })}>
             <PanelRight size={16} />
           </button>
         </div>
       </div>
 
       <div className="main">
-        {busy && <div className="banner">The file change journal was reset. Re-indexing; results may be briefly out of date.</div>}
+        {busy && <div className="banner">Re-indexing your drives. Results may be briefly out of date.</div>}
         <div className="body">
-          <div className="panel" ref={panelRef}>
+          <div className="panel" ref={panelRef} style={{ ['--cols' as string]: colTemplate }}>
             {!reply ? (
               <div className="empty">
                 <div>
@@ -353,7 +395,7 @@ export function SearchScreen({ status }: { status: Status }) {
             ) : grid ? (
               <GridView key="grid" {...viewProps} thumb={thumb} />
             ) : (
-              <ListView key="list" {...viewProps} sort={sort} desc={desc} onSort={cycleSort} smallIcons={Math.max(16, thumb - 4)} />
+              <ListView key="list" {...viewProps} sort={sort} desc={desc} onSort={cycleSort} smallIcons={Math.max(16, Math.min(thumb, 22))} rowH={rowH} columns={cols} />
             )}
             {zoomHint && <div className="zoomhint">{zoomHint}</div>}
           </div>
@@ -362,9 +404,7 @@ export function SearchScreen({ status }: { status: Status }) {
             <aside className="preview glass" aria-label="Preview">
               {selRow ? (
                 <>
-                  <div className="pthumb">
-                    {reply && <PreviewImage key={`${reply.seq}-${sel}`} seq={reply.seq} index={sel} kind={selRow.kind} />}
-                  </div>
+                  <div className="pthumb">{reply && <PreviewImage key={`${reply.seq}-${sel}`} seq={reply.seq} index={sel} kind={selRow.kind} />}</div>
                   <div className="pname">{selRow.name}</div>
                   <div className="pmeta">{selRow.path}</div>
                   <div className="pmeta">
@@ -407,6 +447,16 @@ export function SearchScreen({ status }: { status: Status }) {
           </span>
         )}
       </div>
+
+      {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} onTypes={() => setDialog('types')} />}
+      {dialog === 'types' && (
+        <FileTypesDialog
+          onClose={() => setDialog(null)}
+          onShow={(ext) => changeFilters([...filters.filter((f) => !f.startsWith('x:')), `x:${ext}`])}
+        />
+      )}
+      {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
+      {dialog === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}
     </div>
   );
 }

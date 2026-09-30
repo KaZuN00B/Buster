@@ -7,6 +7,22 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+/// Extension of a (folded) file name without the dot, if it has a non-empty one.
+pub fn ext_of(name: &[u8]) -> Option<&[u8]> {
+    let dot = name.iter().rposition(|&c| c == b'.')?;
+    let e = &name[dot + 1..];
+    (!e.is_empty()).then_some(e)
+}
+
+/// One row of the file-type catalog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtStat {
+    /// Lowercase extension without the dot; empty for files without one.
+    pub ext: String,
+    pub count: u64,
+    pub bytes: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct OwnedRecord {
     pub volume: u8,
@@ -45,6 +61,8 @@ pub struct Query {
     path_terms: Vec<Vec<u8>>,
     /// Bitmask of `kind::bit(k)`; 0 matches every kind.
     kinds: u16,
+    /// Folded extensions (no dot) that also pass the type filter, for user-defined file types.
+    exts: Vec<Vec<u8>>,
 }
 
 impl Query {
@@ -53,6 +71,7 @@ impl Query {
             name_terms: vec![],
             path_terms: vec![],
             kinds: 0,
+            exts: Vec::new(),
         };
         for t in s.split_whitespace() {
             if t.contains(['\\', '/']) {
@@ -69,8 +88,33 @@ impl Query {
         self
     }
 
+    /// Extra extensions ("epub", ".MOBI") accepted by the type filter. Empty or invalid entries are dropped.
+    pub fn with_exts<S: AsRef<str>>(mut self, exts: &[S]) -> Query {
+        self.exts = exts
+            .iter()
+            .map(|e| fold(e.as_ref().trim().trim_start_matches('.')))
+            .filter(|e| !e.is_empty() && !e.contains(&b'.') && !e.contains(&0))
+            .collect();
+        self
+    }
+
+    /// True if there is no type restriction, or the record's kind bit or extension is selected.
+    pub(crate) fn type_ok(&self, kind: u8, folded_name: &[u8]) -> bool {
+        if self.kinds == 0 && self.exts.is_empty() {
+            return true;
+        }
+        if self.kinds & crate::kind::bit(kind) != 0 {
+            return true;
+        }
+        kind != crate::kind::FOLDER
+            && ext_of(folded_name).is_some_and(|e| self.exts.iter().any(|x| x.as_slice() == e))
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.name_terms.is_empty() && self.path_terms.is_empty() && self.kinds == 0
+        self.name_terms.is_empty()
+            && self.path_terms.is_empty()
+            && self.kinds == 0
+            && self.exts.is_empty()
     }
 
     /// No text terms: the result is "everything of these kinds", which can be listed in name order without scanning.
@@ -237,7 +281,7 @@ impl Generation {
     /// Slow check of one candidate: kind, remaining name terms, and path terms via a full path rebuild.
     fn verify(&self, q: &Query, driver: &[u8], g: u32) -> bool {
         let (s, i) = self.parts(g);
-        if q.kinds != 0 && q.kinds & crate::kind::bit(s.kind[i as usize]) == 0 {
+        if !q.type_ok(s.kind[i as usize], s.folded_name(i)) {
             return false;
         }
         for t in &q.name_terms {
@@ -319,7 +363,7 @@ impl Generation {
 
     fn verify_flags(&self, q: &Query, flags: &[u8], g: u32) -> bool {
         let (s, i) = self.parts(g);
-        if q.kinds != 0 && q.kinds & crate::kind::bit(s.kind[i as usize]) == 0 {
+        if !q.type_ok(s.kind[i as usize], s.folded_name(i)) {
             return false;
         }
         let Some(p) = self.parent_of(g) else {
@@ -363,9 +407,7 @@ impl Generation {
     /// kind. Walks the precomputed sorted-name permutations of base and overlay and merges them: no scan, no sort.
     pub fn list_by_name(&self, q: &Query, desc: bool, limit: usize) -> Vec<u32> {
         let nb = self.nb();
-        let kind_ok = |s: &Snapshot, i: u32| {
-            q.kinds == 0 || q.kinds & crate::kind::bit(s.kind[i as usize]) != 0
-        };
+        let kind_ok = |s: &Snapshot, i: u32| q.type_ok(s.kind[i as usize], s.folded_name(i));
         let base: Box<dyn Iterator<Item = u32> + '_> = {
             let it = self.base.name_order().iter().copied();
             if desc {
@@ -422,6 +464,37 @@ impl Generation {
         };
         self.base.scan_count(d, &|i| !self.is_dead(i) && check(i))
             + self.overlay.scan_count(d, &|i| check(nb + i))
+    }
+
+    /// File-type catalog: every extension with its file count and total bytes (folders excluded), most files first.
+    pub fn extension_stats(&self) -> Vec<ExtStat> {
+        let mut map: HashMap<Vec<u8>, (u64, u64)> = HashMap::new();
+        for g in 0..(self.nb() as usize + self.overlay.len()) as u32 {
+            if (g < self.nb() && self.is_dead(g)) || self.is_dir(g) {
+                continue;
+            }
+            let key = ext_of(self.folded_name(g)).unwrap_or(&[]);
+            let size = self.size(g);
+            match map.get_mut(key) {
+                Some(e) => {
+                    e.0 += 1;
+                    e.1 += size;
+                }
+                None => {
+                    map.insert(key.to_vec(), (1, size));
+                }
+            }
+        }
+        let mut v: Vec<ExtStat> = map
+            .into_iter()
+            .map(|(k, (count, bytes))| ExtStat {
+                ext: String::from_utf8_lossy(&k).into_owned(),
+                count,
+                bytes,
+            })
+            .collect();
+        v.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.ext.cmp(&b.ext)));
+        v
     }
 
     pub fn heap_bytes(&self) -> usize {
@@ -699,6 +772,41 @@ mod tests {
         assert_eq!(names(&g, bit(TEXT), false), vec!["Apple.txt"]);
         assert_eq!(g.search_count(&Query::parse("")), g.len());
         assert_eq!(g.list_by_name(&Query::parse(""), false, 2).len(), 2);
+    }
+
+    #[test]
+    fn custom_extension_filter_and_catalog() {
+        let idx = Index::new(base());
+        idx.apply(vec![
+            ((b'C', 60), vec![rec(60, 11, "novel.EPUB", 0)]),
+            ((b'C', 61), vec![rec(61, 11, "story.mobi", 0)]),
+            ((b'C', 62), vec![rec(62, 11, "v1.2", ATTR_DIR)]), // folder named like an extension
+        ]);
+        let g = idx.load();
+        let q = |exts: &[&str]| Query::parse("").with_exts(exts);
+        assert_eq!(g.search_count(&q(&["epub"])), 1);
+        assert_eq!(g.search_count(&q(&[".EPUB", "mobi"])), 2);
+        assert_eq!(
+            g.search_count(&q(&["2"])),
+            0,
+            "folders never match by extension"
+        );
+        assert_eq!(g.list_by_name(&q(&["mobi", "epub"]), false, 10).len(), 2);
+        // combined with a built-in kind: pdf kind OR epub extension
+        let both = Query::parse("")
+            .with_kinds(crate::kind::bit(crate::kind::PDF))
+            .with_exts(&["epub"]);
+        assert_eq!(g.search_count(&both), 2);
+        let stats = g.extension_stats();
+        let get = |e: &str| {
+            stats
+                .iter()
+                .find(|s| s.ext == e)
+                .map(|s| (s.count, s.bytes))
+        };
+        assert_eq!(get("pdf"), Some((1, 1)));
+        assert_eq!(get("epub"), Some((1, 1)));
+        assert!(get("2").is_none(), "folders excluded from the catalog");
     }
 
     #[test]

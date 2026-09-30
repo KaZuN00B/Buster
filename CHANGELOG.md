@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added (Phase 1: make it yours)
+- Native Windows menu bar (File, Edit, View, Tools, Help) with shortcuts.
+- Settings window and JSON settings file (`%APPDATA%\Buster\settings.json`, portable mode via `portable.flag`): theme (system, light, dark), accent color, density, visible columns, default view, preview pane, default sort. Values are validated on save and on load.
+- File-type catalog (Tools > File types): every extension in the index with file count and total size; select extensions to create named custom types that become filter buttons; one-click "Show" for any extension.
+- Built-in filter buttons can be hidden in Settings.
+- Help menu: documentation, issue reporting and update links (fixed list, opened in the default browser), keyboard shortcuts, About.
+- Re-index now command.
+
 ## [0.1.1] - 2026-10-01
 
 ### Changed

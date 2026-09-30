@@ -2,6 +2,12 @@
 
 Ordered by expected value. Nothing here is a promise; see open issues for progress.
 
+## Phases (current plan)
+1. **Make it yours** (done): menu bar, settings file, themes, custom file types, file-type catalog.
+2. **Find and clean**: duplicate finder (newest kept, Recycle Bin only), size and date filters, largest files.
+3. **Every drive**: USB, exFAT, FAT32 and network drives, drives that come and go.
+4. **Docs and release**: user guide, screenshots, v0.2.0.
+
 ## Next
 1. **Background service and saved index.** Run the indexer as a Windows service (one UAC prompt at install, none per launch) and persist the index so startup is instant instead of a 4 to 6 s rescan. See ADR section 0.1 (D1).
 2. **Name-ordered default results.** Rank name-prefix matches first and use the sorted-name permutation for cheap ordered output.

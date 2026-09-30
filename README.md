@@ -26,7 +26,10 @@
 - **Explorer-style scaling.** Ctrl + mouse wheel (or trackpad pinch) resizes thumbnails from 16 to 320 px. Below 40 px the view becomes a details list.
 - **Type filters.** One click for Photos, Videos, Audio, PDF, Word, Excel, PowerPoint, Text and code, Archives, Apps and Folders. Combine filters with search text.
 - **Search syntax.** Separate words must all match the file name. A word containing `\` matches against the full path, for example `users\ .png`.
-- **Preview pane, sorting, open / show in folder / copy path**, light and dark themes, tray icon.
+- **Your own file types.** Browse every extension in your index with file counts and total size (Tools > File types), tick several to create a named type, and use it as a filter button. Hide built-in buttons you never use.
+- **Native menu bar and settings.** File, Edit, View, Tools and Help menus with shortcuts, plus a Settings window: light, dark or system theme, accent color, row density, visible columns, default view and sort.
+- **Settings you can see.** Saved as plain JSON in `%APPDATA%\Buster\settings.json` (or next to `Buster.exe` in portable mode).
+- **Preview pane, sorting, open / show in folder / copy path**, tray icon.
 - **Private by design.** Everything runs locally. Buster makes no network requests and sends no telemetry.
 
 ## Screenshots
@@ -58,6 +61,9 @@ The screenshots use generated sample files, not real user data.
 | Enter / double-click | Open the file |
 | Ctrl + Enter | Show the file in Explorer |
 | Esc | Clear the search (back to the full list) |
+| Ctrl + T | Browse all file types |
+| Ctrl + , | Settings |
+| Ctrl + P | Preview pane |
 
 ## How it works
 
@@ -137,6 +143,20 @@ Working today: MFT scan, live USN updates, journal-reset recovery, search, thumb
 Not done yet (see [docs/ROADMAP.md](docs/ROADMAP.md)): a background service so the UI does not need elevation, a saved index for instant startup, name-ordered default results, content search, OCR, natural-language queries, and remote sources (S3, Tailscale). Only NTFS fixed drives are indexed; ReFS, exFAT and network drives are not.
 
 Known limitations: the installer and binaries are unsigned; default result order is index order (click a column header or use the sort menu); path-only searches are slower than name searches (the per-directory path cache is planned); Office files show content previews only when Office's thumbnail handler is installed.
+
+## Settings
+
+Open **Tools > Settings** (Ctrl + ,). Options are saved immediately to `%APPDATA%\Buster\settings.json`; the file is plain JSON, safe to edit or back up, and invalid values are replaced by defaults on load. For a portable install, create an empty file named `portable.flag` next to `Buster.exe` and Buster keeps `settings.json` there instead.
+
+| Setting | Values |
+|---|---|
+| `theme` | `system`, `light`, `dark` |
+| `accent` | any `#rrggbb` color |
+| `density` | `compact`, `comfortable`, `spacious` |
+| `thumb` | 16 to 320 (40 and below is the details list) |
+| `showPreview`, `columns`, `sort` | preview pane, visible columns, default sort |
+| `hiddenFilters` | built-in filter buttons to hide, for example `["apps"]` |
+| `customTypes` | your own types, for example `{ "name": "Ebooks", "extensions": ["epub", "mobi"] }` |
 
 ## Security and privacy
 

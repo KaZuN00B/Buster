@@ -62,9 +62,12 @@ function Actions({ i, onReveal, onCopy }: { i: number; onReveal: (i: number) => 
   );
 }
 
-export function ListView(p: ViewProps & { sort: SortKey; desc: boolean; onSort: (k: Exclude<SortKey, 'none'>) => void; smallIcons: number }) {
+export function ListView(
+  p: ViewProps & { sort: SortKey; desc: boolean; onSort: (k: Exclude<SortKey, 'none'>) => void; smallIcons: number; rowH: number; columns: { path: boolean; size: boolean; modified: boolean } },
+) {
   const ref = useRef<HTMLDivElement>(null);
-  const v = useVirtualizer({ count: p.count, getScrollElement: () => ref.current, estimateSize: () => 32, overscan: 10 });
+  const v = useVirtualizer({ count: p.count, getScrollElement: () => ref.current, estimateSize: () => p.rowH, overscan: 10 });
+  useEffect(() => v.measure(), [p.rowH]); // eslint-disable-line react-hooks/exhaustive-deps
   const items = v.getVirtualItems();
   const first = items[0]?.index ?? 0;
   const last = items[items.length - 1]?.index ?? 0;
@@ -81,9 +84,9 @@ export function ListView(p: ViewProps & { sort: SortKey; desc: boolean; onSort: 
     <>
       <div className="cols">
         {head('name', 'Name')}
-        {head('path', 'Path')}
-        {head('size', 'Size', 'num')}
-        {head('modified', 'Modified')}
+        {p.columns.path && head('path', 'Path')}
+        {p.columns.size && head('size', 'Size', 'num')}
+        {p.columns.modified && head('modified', 'Modified')}
       </div>
       <div className="scroller" ref={ref} role="listbox" aria-label="Results">
         <div style={{ height: v.getTotalSize(), position: 'relative' }}>
@@ -105,11 +108,13 @@ export function ListView(p: ViewProps & { sort: SortKey; desc: boolean; onSort: 
                       <KindIcon kind={r.kind} size={p.smallIcons} />
                       <span title={r.name}>{r.name}</span>
                     </div>
-                    <div className="path" title={r.path}>
-                      {r.path}
-                    </div>
-                    <div className="num">{r.isDir ? '' : formatSize(r.size)}</div>
-                    <div className="path">{formatDate(r.modified)}</div>
+                    {p.columns.path && (
+                      <div className="path" title={r.path}>
+                        {r.path}
+                      </div>
+                    )}
+                    {p.columns.size && <div className="num">{r.isDir ? '' : formatSize(r.size)}</div>}
+                    {p.columns.modified && <div className="path">{formatDate(r.modified)}</div>}
                     <Actions i={it.index} onReveal={p.onReveal} onCopy={p.onCopy} />
                   </>
                 ) : (

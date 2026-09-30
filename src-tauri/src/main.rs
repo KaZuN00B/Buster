@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod menu;
+mod settings;
 mod thumb;
 
 use buster_engine::{Engine, Row, Session, SortKey, Status};
@@ -20,6 +22,7 @@ struct AppState {
     seq: Arc<AtomicU64>,
     pool: Arc<thumb::Pool>,
     session: Mutex<Option<(u64, Session)>>,
+    settings: Mutex<settings::Settings>,
 }
 
 #[derive(Serialize)]
@@ -79,16 +82,20 @@ fn search(
     state: State<'_, AppState>,
     query: String,
     kinds: u16,
+    exts: Vec<String>,
     sort: SortKey,
     desc: bool,
     limit: u32,
 ) -> Result<SearchReply, String> {
     validate_query(&query)?;
+    if exts.len() > 200 || exts.iter().any(|e| e.len() > 16) {
+        return Err("too many or too long extensions".into());
+    }
     let gen = state.engine.generation().ok_or("Index is not ready yet")?;
     let seq = state.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let t = std::time::Instant::now();
     let limit = (limit as usize).clamp(1, MAX_PAGE);
-    let mut s = Session::new(gen, &query, kinds, sort, desc, limit);
+    let mut s = Session::new(gen, &query, kinds, &exts, sort, desc, limit);
     let rows = s.rows(0, limit);
     let (known, complete) = s.known();
     let elapsed_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -156,6 +163,96 @@ fn open_item(state: State<'_, AppState>, seq: u64, pos: u32) -> Result<(), Strin
         .arg(&path)
         .spawn()
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ExtDto {
+    ext: String,
+    count: u64,
+    bytes: u64,
+}
+
+/// File-type catalog: every extension in the index with file count and total size (top 3000 by count).
+#[tauri::command(async)]
+fn extension_stats(state: State<'_, AppState>) -> Vec<ExtDto> {
+    state
+        .engine
+        .extension_stats()
+        .into_iter()
+        .take(3000)
+        .map(|e| ExtDto {
+            ext: e.ext,
+            count: e.count,
+            bytes: e.bytes,
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn get_settings(state: State<'_, AppState>) -> settings::Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+/// Validate, save and broadcast. The UI always receives the cleaned value back.
+#[tauri::command]
+fn set_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: settings::Settings,
+) -> Result<settings::Settings, String> {
+    let clean = settings.sanitize();
+    settings::save(&clean)?;
+    *state.settings.lock().unwrap() = clean.clone();
+    let _ = app.emit("settings-changed", &clean);
+    Ok(clean)
+}
+
+#[tauri::command]
+fn settings_info() -> settings::SettingsInfo {
+    settings::info()
+}
+
+#[tauri::command]
+fn open_settings_folder() -> Result<(), String> {
+    let (dir, _) = settings::dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Command::new("explorer.exe")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn reindex(state: State<'_, AppState>) {
+    state.engine.rescan();
+}
+
+/// Open one of Buster's own help pages in the default browser. Takes an id, never a URL.
+#[tauri::command]
+fn open_link(id: String) -> Result<(), String> {
+    let url = menu::link_for(&format!("help_{id}")).ok_or("unknown link")?;
+    shell_open(url)
+}
+
+fn shell_open(target: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+    let (verb, file) = (wide("open"), wide(target));
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if (r as isize) <= 32 {
+        return Err("could not open the link".into());
+    }
     Ok(())
 }
 
@@ -270,7 +367,9 @@ fn main() {
                 pool: thumb::Pool::new(seq.clone()),
                 seq,
                 session: Mutex::new(None),
+                settings: Mutex::new(settings::load()),
             });
+            app.set_menu(menu::build(app.handle())?)?;
 
             if let Some(w) = app.get_webview_window("main") {
                 let _ = window_vibrancy::apply_mica(&w, None); // Windows 11 only; silently plain on older builds
@@ -306,6 +405,20 @@ fn main() {
                 .build(app)?;
             Ok(())
         })
+        .on_menu_event(|app, e| {
+            let id = e.id().as_ref();
+            if let Some(url) = menu::link_for(id) {
+                let _ = shell_open(url);
+            } else if id == "reindex" {
+                if let Some(s) = app.try_state::<AppState>() {
+                    s.engine.rescan();
+                }
+            } else if id == "settings_folder" {
+                let _ = open_settings_folder();
+            } else {
+                let _ = app.emit("menu", id); // the UI owns view state
+            }
+        })
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::Destroyed = e {
                 if let Some(s) = w.app_handle().try_state::<AppState>() {
@@ -320,7 +433,14 @@ fn main() {
             search_page,
             reveal,
             open_item,
-            relaunch_elevated
+            relaunch_elevated,
+            extension_stats,
+            get_settings,
+            set_settings,
+            settings_info,
+            open_settings_folder,
+            reindex,
+            open_link
         ])
         .run(tauri::generate_context!())
         .expect("error while running Buster");

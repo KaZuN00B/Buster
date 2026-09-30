@@ -4,7 +4,7 @@ mod index;
 pub mod kind;
 mod snapshot;
 
-pub use index::{Change, Generation, Index, OwnedRecord, Query};
+pub use index::{ext_of, Change, ExtStat, Generation, Index, OwnedRecord, Query};
 pub use snapshot::{Builder, Snapshot, NO_PARENT};
 
 pub const ATTR_DIR: u32 = 0x10;

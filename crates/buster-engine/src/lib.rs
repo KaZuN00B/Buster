@@ -1,7 +1,7 @@
 //! Buster engine: owns the live index, scans NTFS volumes, keeps them current from the USN journal.
 //! Reusable by the UI process now and by the `buster-indexd` service later (ADR D1).
 
-use buster_core::{Builder, Generation, Index, Query, Snapshot};
+use buster_core::{Builder, ExtStat, Generation, Index, Query, Snapshot};
 use buster_ntfs::{JournalState, NtfsError, Volume, WatchEnd};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +44,7 @@ pub struct Engine {
     on_status: Box<dyn Fn(&Status) + Send + Sync>,
     on_change: Box<dyn Fn() + Send + Sync>,
     stop: AtomicBool,
+    rescan: AtomicBool,
 }
 
 impl Engine {
@@ -59,6 +60,7 @@ impl Engine {
             on_status: Box::new(on_status),
             on_change: Box::new(on_change),
             stop: AtomicBool::new(false),
+            rescan: AtomicBool::new(false),
         });
         let e2 = e.clone();
         std::thread::Builder::new()
@@ -70,6 +72,18 @@ impl Engine {
 
     pub fn status(&self) -> Status {
         self.status.lock().unwrap().clone()
+    }
+
+    /// Ask the engine to rebuild the whole index now (menu: Re-index).
+    pub fn rescan(&self) {
+        self.rescan.store(true, Ordering::Relaxed);
+    }
+
+    /// File-type catalog of the current index.
+    pub fn extension_stats(&self) -> Vec<ExtStat> {
+        self.generation()
+            .map(|g| g.extension_stats())
+            .unwrap_or_default()
     }
 
     pub fn stop(&self) {
@@ -158,7 +172,10 @@ impl Engine {
                 })
                 .collect();
             // Mirror the engine-wide stop flag into the per-run flag the watchers observe.
-            while !self.stop.load(Ordering::Relaxed) && !run_stop.load(Ordering::Relaxed) {
+            while !self.stop.load(Ordering::Relaxed)
+                && !run_stop.load(Ordering::Relaxed)
+                && !self.rescan.load(Ordering::Relaxed)
+            {
                 std::thread::sleep(Duration::from_millis(200));
             }
             run_stop.store(true, Ordering::Relaxed);
@@ -168,11 +185,14 @@ impl Engine {
             if self.stop.load(Ordering::Relaxed) {
                 return;
             }
-            let reason = invalid
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap_or_else(|| "watcher stopped".into());
+            let manual = self.rescan.swap(false, Ordering::Relaxed);
+            let reason = invalid.lock().unwrap().take().unwrap_or_else(|| {
+                if manual {
+                    "manual re-index".into()
+                } else {
+                    "watcher stopped".into()
+                }
+            });
             self.set(Status::Rebaselining { reason });
         }
     }
@@ -256,11 +276,12 @@ impl Session {
         gen: Arc<Generation>,
         query: &str,
         kinds: u16,
+        exts: &[String],
         key: SortKey,
         desc: bool,
         first_page: usize,
     ) -> Session {
-        let q = Query::parse(query).with_kinds(kinds);
+        let q = Query::parse(query).with_kinds(kinds).with_exts(exts);
         let listing = q.is_listing() && matches!(key, SortKey::None | SortKey::Name);
         let mut s = Session {
             gen,

@@ -1,5 +1,6 @@
 // Browser-only test backend: `next dev` then open /?mock. Not used inside the Tauri app (MOCK is false there).
-import type { Row, SearchReply, SortKey, Status } from './api';
+import type { ExtStat, Row, SearchReply, SettingsInfo, SortKey, Status } from './api';
+import { DEFAULT_SETTINGS, type Settings } from './settings';
 
 export const MOCK = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(window.location.search).has('mock');
 
@@ -30,13 +31,13 @@ export const mock = {
   api: {
     appInfo: async () => ({ name: 'Buster', version: 'mock', elevated: true }),
     status: async (): Promise<Status> => ({ state: 'ready', records: N, indexMb: 20, scanSecs: 1, volumes: ['C:'] }),
-    search: async (query: string, kinds: number, sort: SortKey, desc: boolean): Promise<SearchReply> => {
+    search: async (query: string, kinds: number, exts: string[], sort: SortKey, desc: boolean): Promise<SearchReply> => {
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       const t = performance.now();
       const ids: number[] = [];
       for (let i = 0; i < N; i++) {
         const r = rowAt(i);
-        if (kinds && !(kinds & (1 << r.kind))) continue;
+        if ((kinds || exts.length) && !(kinds & (1 << r.kind)) && !(r.kind !== 1 && exts.includes(r.name.split('.').pop()!.toLowerCase()))) continue;
         const n = r.name.toLowerCase();
         if (terms.every((x) => n.includes(x))) ids.push(i);
       }
@@ -54,6 +55,34 @@ export const mock = {
       if (s !== seq) throw 'stale';
       return current.slice(offset, offset + 100).map(rowAt);
     },
+    extensionStats: async (): Promise<ExtStat[]> => {
+      const m = new Map<string, ExtStat>();
+      for (let i = 0; i < N; i++) {
+        const r = rowAt(i);
+        if (r.isDir) continue;
+        const ext = r.name.split('.').pop()!.toLowerCase();
+        const e = m.get(ext) ?? { ext, count: 0, bytes: 0 };
+        e.count++;
+        e.bytes += r.size;
+        m.set(ext, e);
+      }
+      return [...m.values()].sort((a, b) => b.count - a.count);
+    },
+    getSettings: async (): Promise<Settings> => {
+      try {
+        return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('buster.mock.settings') ?? '{}') };
+      } catch {
+        return DEFAULT_SETTINGS;
+      }
+    },
+    setSettings: async (s: Settings): Promise<Settings> => {
+      localStorage.setItem('buster.mock.settings', JSON.stringify(s));
+      return s;
+    },
+    settingsInfo: async (): Promise<SettingsInfo> => ({ path: 'C:\\Users\\Demo\\AppData\\Roaming\\Buster\\settings.json', portable: false }),
+    openSettingsFolder: async () => {},
+    reindex: async () => {},
+    openLink: async () => {},
     reveal: async () => {},
     open: async () => {},
     relaunchElevated: async () => {},
@@ -68,6 +97,15 @@ export const mock = {
       return () => {};
     },
     indexChanged: async (f: () => void) => {
+      void f;
+      return () => {};
+    },
+    menu: async (f: (id: string) => void) => {
+      // test hook: window.__mockMenu('settings') behaves like choosing that menu item
+      (window as unknown as { __mockMenu: (id: string) => void }).__mockMenu = f;
+      return () => {};
+    },
+    settings: async (f: (s: Settings) => void) => {
       void f;
       return () => {};
     },
