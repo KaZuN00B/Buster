@@ -79,7 +79,13 @@ fn main() {
     println!(
         "oracle: checked={checked} ok={ok} size_mismatch={size_bad} missing_on_disk={missing}"
     );
-    for q in ["windows", "system32 dll", "notepad.exe", "windows\\system32\\ .dll", "busterdemo\\"] {
+    for q in [
+        "windows",
+        "system32 dll",
+        "notepad.exe",
+        "windows\\system32\\ .dll",
+        "busterdemo\\",
+    ] {
         let t = Instant::now();
         let r = g.search_first(&Query::parse(q), 100);
         println!(
