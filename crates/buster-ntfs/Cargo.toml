@@ -11,7 +11,7 @@ description = "Buster NTFS backend: MFT scan, USN journal watcher, privilege det
 [dependencies]
 buster-core = { path = "../buster-core" }
 rayon = "1"
-windows-sys = { version = "0.59", features = [
+windows-sys = { version = "0.61", features = [
   "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO",
   "Win32_System_Threading",
 ] }
