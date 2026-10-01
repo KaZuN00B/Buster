@@ -413,6 +413,25 @@ fn path_for(state: &AppState, seq: u64, pos: u32) -> Result<String, String> {
     Ok(path)
 }
 
+/// The Windows (Explorer) context menu for the chosen results, at the mouse position. Paths come from the backend session.
+#[tauri::command(async)]
+fn shell_menu(
+    state: State<'_, AppState>,
+    seq: u64,
+    positions: Vec<u32>,
+    extended: bool,
+) -> Result<(), String> {
+    let paths: Vec<String> = paths_of(&state, seq, &positions)?
+        .into_iter()
+        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .collect();
+    if paths.is_empty() {
+        return Err("That file no longer exists".into());
+    }
+    let allow = state.settings.lock().unwrap().general.native_changes;
+    buster_thumb::show_shell_menu(&paths, extended, allow)
+}
+
 /// Show the item in Explorer. The path always comes from the backend session, never from the frontend.
 #[tauri::command]
 fn reveal(state: State<'_, AppState>, seq: u64, pos: u32) -> Result<(), String> {
@@ -1312,6 +1331,7 @@ fn main() {
             facets,
             reveal,
             open_item,
+            shell_menu,
             library::pin_selection,
             library::library_list,
             library::library_open,

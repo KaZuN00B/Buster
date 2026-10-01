@@ -433,7 +433,10 @@ export function SearchScreen({ status }: { status: Status }) {
     else if (e.key === 'ArrowUp') move(-step);
     else if (grid && e.key === 'ArrowRight' && (e.altKey || (sel >= 0 && query === ''))) move(1);
     else if (grid && e.key === 'ArrowLeft' && (e.altKey || (sel >= 0 && query === ''))) move(-1);
-    else if (e.key === 'Enter' && count > 0) act(e.ctrlKey ? 'reveal' : 'open', sel < 0 ? 0 : sel);
+    else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
+      e.preventDefault();
+      if (count > 0) doShell(picked.size ? [...picked] : [sel < 0 ? 0 : sel]);
+    } else if (e.key === 'Enter' && count > 0) act(e.ctrlKey ? 'reveal' : 'open', sel < 0 ? 0 : sel);
     else if (e.key === 'Tab') {
       const s = suggest(query, folders)[0];
       if (s) (e.preventDefault(), onQuery(applySuggestion(query, s)));
@@ -502,6 +505,12 @@ export function SearchScreen({ status }: { status: Status }) {
       .then((n) => notify(`Copied ${formatInt(n)} ${what}${n === 1 ? '' : 's'}${kind === 'files' ? '. Paste them in Explorer, a mail or a chat.' : ''}`))
       .catch((e) => notify(String(e) === 'stale' ? 'Search again, then copy.' : String(e)));
   };
+  /** The Windows (Explorer) menu for these rows, at the mouse position. */
+  const doShell = (pos: number[]) => {
+    if (!pos.length) return;
+    remember();
+    api.shellMenu(seqRef.current, pos).catch((e) => notify(String(e) === 'stale' ? 'Search again, then try the Windows menu.' : String(e)));
+  };
   const doPin = (pos = targets()) => {
     if (!pos.length) return;
     api
@@ -567,6 +576,8 @@ export function SearchScreen({ status }: { status: Status }) {
         { label: one ? 'Copy name' : `Copy ${n} names`, onClick: copyKind('names') },
         'sep',
         { label: one ? 'Pin' : `Pin ${n} items`, onClick: () => doPin([...chosen]) },
+        'sep',
+        { label: 'Windows menu…', hint: 'Shift+F10', onClick: () => doShell([...chosen]) },
         ...(n > 1 ? (['sep', { label: 'Clear selection', onClick: () => setPicked(new Set([i])) }] as MenuItem[]) : []),
       ],
     });

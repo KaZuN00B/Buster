@@ -122,3 +122,9 @@ Never publish screenshots or logs that contain real file names or paths. Use gen
 - `cargo test -p buster-app` covers de-duplication, the 100 and 30 caps, move-to-front, and cleaning a hand-edited `library.json`.
 - The mock backend serves a pinned and a recent list, so the dialog, the Pin menu item and the selection-bar button can be driven in a browser.
 - On the real app: pin from a search, list, refuse a stale search id, an out-of-range index, an unknown list and an unknown action, open (a real Notepad window opens; close it), a deleted file shown as missing, restart persistence, "Remember my searches" off erasing recent while pins stay. Opening a file starts its default program, so run that step by hand-watching the screen.
+
+## Testing the Windows menu
+
+- The mock backend records the `shell_menu` call, so the context-menu item and Shift+F10 can be checked in a browser (`shell-test.mjs`).
+- On the real app (`rt11.mjs`) the script moves the mouse, opens the native menu, takes a screenshot of it, closes it with Esc, then opens it again and types `r` to run Properties and checks that the Properties window appears. It only types while the call is still waiting, so keys never go to another program. Look at the two screenshots: with the setting off there must be no Cut, Rename, Create shortcut or Delete; with it on they must be there.
+- It needs a free desktop: do not use the mouse or keyboard while it runs.

@@ -117,6 +117,8 @@ pub struct General {
     pub show_hidden: bool,
     /// Keep the searches you run (on this PC only) so they can be run again from the search box.
     pub remember_searches: bool,
+    /// Keep Delete, Cut, Rename and Create shortcut in the Windows menu. Off: Buster never changes files from its results.
+    pub native_changes: bool,
 }
 
 impl Default for General {
@@ -129,6 +131,7 @@ impl Default for General {
             hotkey_target: "quick".into(),
             show_hidden: true,
             remember_searches: true,
+            native_changes: false,
         }
     }
 }

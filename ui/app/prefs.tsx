@@ -249,6 +249,9 @@ export function GeneralPanel({ s, update, live }: P & { live: boolean }) {
           </button>
         )}
       </Row>
+      <Row label="Delete and rename in the Windows menu" hint="The Windows menu (right-click, Windows menu) hides Delete, Cut, Rename and Create shortcut unless you turn this on. Buster itself never changes files from its results.">
+        <Switch on={g.nativeChanges} onChange={(nativeChanges) => void change({ nativeChanges })} label="Delete and rename in the Windows menu" />
+      </Row>
       <Row label="Show hidden and system files" hint="Files and folders Windows marks as hidden or system.">
         <Switch on={g.showHidden} onChange={(showHidden) => void change({ showHidden })} label="Show hidden and system files" />
       </Row>

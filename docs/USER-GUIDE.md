@@ -139,6 +139,7 @@ All filters combine with each other and with your search text.
 | Copy path | Ctrl + Shift + C, or the copy button on the row |
 | Choose several | Ctrl + click adds or removes a row; Shift + click or Shift + Arrow chooses a range |
 | Copy the chosen files, paths or names | The bar that appears above the status line, or right-click |
+| Windows menu | Right-click, **Windows menu…**, or Shift + F10 (or the Menu key) on the chosen rows: the same menu Explorer shows (Open with, Send to, Properties, and entries from programs such as 7-Zip). Delete, Cut, Rename and Create shortcut are hidden unless you turn on Settings, General, **Delete and rename in the Windows menu** |
 | Pin a file or folder | Right-click, or the Pin button on the selection bar. Pinned items live under Tools, Pinned and recent files |
 | Export every result | The Export button: copy or save all results (up to 200,000) as paths or as a CSV file |
 
@@ -146,7 +147,7 @@ All filters combine with each other and with your search text.
 
 **Pinned and recent files** (Tools menu): the files you pinned, in the order you pinned them (up to 100), and the last 30 files you opened from Buster, newest first (from the main window or the quick bar). Click one to open it, **Show** reveals it in Explorer, **Unpin** removes a pin, **Clear** forgets the recent list. A file that has been deleted or moved is shown dimmed. Recent files follow Settings, General, **Remember my searches**: while it is off nothing is recorded, and turning it off erases the list. Both lists are kept on this PC in `library.json` next to `settings.json`.
 
-Buster never changes files from the results list. The only feature that removes files is the duplicate finder, described below.
+Buster itself never changes files from the results list. The Windows menu is Windows' own: by default it hides Delete, Cut, Rename and Create shortcut (entries that other programs add, such as a bulk renamer, are theirs and stay). With several files from different folders Windows can only build the menu for the first one. The only feature that removes files is the duplicate finder, described below.
 
 ## The quick search bar
 

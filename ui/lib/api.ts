@@ -125,6 +125,7 @@ const real = {
   explainPath: (path: string) => invoke<Explain>('explain_path', { path }),
   activityLog: () => invoke<LogEntry[]>('activity_log'),
   pinSelection: (seq: number, positions: number[]) => invoke<number>('pin_selection', { seq, positions }),
+  shellMenu: (seq: number, positions: number[], extended = false) => invoke<void>('shell_menu', { seq, positions, extended }),
   libraryList: () => invoke<Library>('library_list'),
   libraryOpen: (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => invoke<void>('library_open', { kind, index, action }),
   libraryUnpin: (index: number) => invoke<void>('library_unpin', { index }),

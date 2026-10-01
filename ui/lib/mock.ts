@@ -163,6 +163,7 @@ export const mock = {
       }
       return added;
     },
+    shellMenu: async (seq: number, positions: number[], extended = false) => void record('shellmenu', { seq, positions, extended }),
     libraryList: async (): Promise<Library> => structuredClone(mockLib),
     libraryOpen: async (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => {
       record('libopen', { kind, index, action });
