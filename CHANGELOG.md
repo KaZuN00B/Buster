@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-10-01
+
 ### Added
 - **Quick search bar.** The global shortcut (or the tray menu, Tools > Quick search bar, `Buster.exe --quick`, `Buster.exe --query "text"`) opens a small frameless search box above any program: best matches first, at most eight rows, Enter opens, Ctrl+Enter shows in Explorer, Shift+Enter copies the path, Alt+Enter continues in the main window, Esc or a click elsewhere closes it. It has its own search session, closes its window after ten idle minutes, and opens in about 0.2 s the first time. Settings > General > Shortcut opens chooses between the bar (default) and the main window.
 - **Typed filters.** `kind:` `ext:` `size:` `modified:` `created:` `in:` `is:` in the search box become removable chips and combine with the Type, size and date menus; completions appear as you type (Tab takes the first), an empty box offers examples, and a filter Buster cannot read is shown with the reason. The same box syntax works in the quick bar.
@@ -31,7 +33,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - With an empty search and "hide hidden files" on, the exact result total still counted hidden files.
 
-## [0.3.0] - 2026-10-01
+## Also in 0.4.0 (developed as 0.3.0, never released separately)
 
 The "set it up once" release: Buster no longer re-indexes on every start, and it asks how you want it set up.
 
@@ -107,7 +109,8 @@ First public preview.
 - The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
 - Drives other than fixed NTFS are walked, not read from a file table, so very large ones index more slowly.
 
-[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/KaZuN00B/Buster/compare/v0.2.0...v0.4.0
 [0.2.0]: https://github.com/KaZuN00B/Buster/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/KaZuN00B/Buster/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/KaZuN00B/Buster/releases/tag/v0.1.0
