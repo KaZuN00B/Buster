@@ -191,6 +191,8 @@ export const mock = {
     },
     shellMenu: async (seq: number, positions: number[], extended = false) => void record('shellmenu', { seq, positions, extended }),
     stopContent: async () => void record('stopcontent', {}),
+    renameItem: async (seq: number, pos: number, name: string) => (record('rename', { seq, pos, name }), name),
+    trashItems: async (seq: number, positions: number[]) => (record('trash', { seq, positions }), { trashed: positions.length, failed: [] as string[] }),
     runAction: async (seq: number, positions: number[], id: string) => (record('runaction', { seq, positions, id }), positions.length),
     libraryList: async (): Promise<Library> => structuredClone(mockLib),
     libraryOpen: async (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => {

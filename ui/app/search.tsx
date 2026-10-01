@@ -16,6 +16,7 @@ import { DuplicatesView } from './duplicates';
 import { FacetBar } from './facets';
 import { ActivityDialog, CheckPathDialog } from './trust';
 import { LibraryDialog } from './library';
+import { RenameDialog, TrashDialog } from './changes';
 import { PopMenu, type MenuItem } from './menus';
 import { QueryHints, useFolderNames, type SearchMemory } from './hints';
 import { KineticHeading } from './screens';
@@ -99,6 +100,8 @@ export function SearchScreen({ status }: { status: Status }) {
   const [lat, setLat] = useState<{ p50: number; p95: number } | null>(null);
   const [zoomHint, setZoomHint] = useState('');
   const [dialog, setDialog] = useState<Dialog>(null);
+  /** Rename or delete in progress: what to change, named by list position (the backend knows the paths). */
+  const [change, setChange] = useState<{ kind: 'rename'; pos: number; name: string } | { kind: 'trash'; pos: number[]; names: string[] } | null>(null);
   const [sizeF, setSizeF] = useState('any');
   const [dateF, setDateF] = useState('any');
   const [view, setView] = useState<'files' | 'dups'>('files');
@@ -450,6 +453,12 @@ export function SearchScreen({ status }: { status: Status }) {
     else if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
       e.preventDefault();
       if (count > 0) doShell(picked.size ? [...picked] : [sel < 0 ? 0 : sel]);
+    } else if (e.key === 'F2' && settings.general.nativeChanges && sel >= 0) {
+      e.preventDefault();
+      askRename(sel);
+    } else if (e.key === 'Delete' && e.ctrlKey && settings.general.nativeChanges && count > 0) {
+      e.preventDefault();
+      askTrash(targets());
     } else if (e.key === 'Enter' && count > 0) act(e.ctrlKey ? 'reveal' : 'open', sel < 0 ? 0 : sel);
     else if (e.key === 'Tab') {
       const s = suggest(query, folders)[0];
@@ -533,6 +542,13 @@ export function SearchScreen({ status }: { status: Status }) {
       .then((n) => notify(`Started ${name}${n > 1 ? ` for ${formatInt(n)} files` : ''}.`))
       .catch((e) => notify(String(e) === 'stale' ? 'Search again, then run the action.' : String(e)));
   };
+  const askRename = (pos: number) => {
+    const r = rowAt(pos);
+    if (r) setChange({ kind: 'rename', pos, name: r.name });
+  };
+  const askTrash = (pos: number[]) => {
+    if (pos.length) setChange({ kind: 'trash', pos, names: pos.slice(0, 6).map((p) => rowAt(p)?.name ?? 'item') });
+  };
   const doPin = (pos = targets()) => {
     if (!pos.length) return;
     api
@@ -601,6 +617,13 @@ export function SearchScreen({ status }: { status: Status }) {
         'sep',
         { label: 'Windows menu…', hint: 'Shift+F10', onClick: () => doShell([...chosen]) },
         ...(settings.actions.length ? (['sep', ...settings.actions.map((a) => ({ label: a.name, onClick: () => doAction(a.id, a.name, [...chosen]) }))] as MenuItem[]) : []),
+        ...(settings.general.nativeChanges
+          ? ([
+              'sep',
+              { label: 'Rename', hint: 'F2', disabled: !one, onClick: () => askRename(i) },
+              { label: one ? 'Delete' : `Delete ${n} items`, hint: 'Ctrl+Delete', onClick: () => askTrash([...chosen]) },
+            ] as MenuItem[])
+          : []),
         ...(n > 1 ? (['sep', { label: 'Clear selection', onClick: () => setPicked(new Set([i])) }] as MenuItem[]) : []),
       ],
     });
@@ -946,6 +969,34 @@ export function SearchScreen({ status }: { status: Status }) {
         />
       )}
       {dialog === 'check' && <CheckPathDialog onClose={() => setDialog(null)} onRules={() => (setSettingsTab('indexing'), setDialog('settings'))} />}
+      {change?.kind === 'rename' && (
+        <RenameDialog
+          name={change.name}
+          onClose={() => setChange(null)}
+          onRename={(name) =>
+            api.renameItem(seqRef.current, change.pos, name).then(() => {
+              setChange(null);
+              notify(`Renamed to ${name}.`);
+              void rerun({}, true);
+            })
+          }
+        />
+      )}
+      {change?.kind === 'trash' && (
+        <TrashDialog
+          names={change.names}
+          count={change.pos.length}
+          onClose={() => setChange(null)}
+          onTrash={() =>
+            api.trashItems(seqRef.current, change.pos).then((r) => {
+              setChange(null);
+              setPicked(new Set());
+              notify(r.failed.length ? `Moved ${formatInt(r.trashed)} to the Recycle Bin. Not moved: ${r.failed.join('; ')}` : `Moved ${formatInt(r.trashed)} ${r.trashed === 1 ? 'item' : 'items'} to the Recycle Bin.`);
+              void rerun({}, true);
+            })
+          }
+        />
+      )}
       {dialog === 'library' && <LibraryDialog onClose={() => setDialog(null)} remember={settings.general.rememberSearches} />}
       {dialog === 'activity' && <ActivityDialog onClose={() => setDialog(null)} paused={paused} onPause={(p) => void api.setPaused(p)} />}
       {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}

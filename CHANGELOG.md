@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Rename and delete from results** (off by default; Settings, General, "Rename and delete files"). Right-click, Rename (F2) and Delete (Ctrl+Delete, to the Recycle Bin after a confirmation, up to 200 items). Rename keeps the folder and never replaces an existing item. The old "Delete and rename in the Windows menu" switch is this same setting.
+
 ## [0.4.0] - 2026-10-01
 
 ### Added

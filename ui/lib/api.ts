@@ -132,6 +132,10 @@ const real = {
   shellMenu: (seq: number, positions: number[], extended = false) => invoke<void>('shell_menu', { seq, positions, extended }),
   stopContent: () => invoke<void>('stop_content'),
   /** Run a custom action on the chosen rows; resolves with how many programs were started. */
+  /** Rename the row; resolves with the new path. Needs Settings, General, Rename and delete files. */
+  renameItem: (seq: number, pos: number, name: string) => invoke<string>('rename_item', { seq, pos, name }),
+  /** Move the rows to the Recycle Bin. */
+  trashItems: (seq: number, positions: number[]) => invoke<{ trashed: number; failed: string[] }>('trash_items', { seq, positions }),
   runAction: (seq: number, positions: number[], id: string) => invoke<number>('run_action', { seq, positions, id }),
   libraryList: () => invoke<Library>('library_list'),
   libraryOpen: (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => invoke<void>('library_open', { kind, index, action }),

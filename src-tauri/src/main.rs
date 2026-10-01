@@ -2,6 +2,7 @@
 
 mod actions;
 mod autostart;
+mod changes;
 mod library;
 mod menu;
 mod quick;
@@ -1398,6 +1399,8 @@ fn main() {
             open_item,
             shell_menu,
             actions::run_action,
+            changes::rename_item,
+            changes::trash_items,
             stop_content,
             library::pin_selection,
             library::library_list,

@@ -156,7 +156,8 @@ All filters combine with each other and with your search text.
 | Copy path | Ctrl + Shift + C, or the copy button on the row |
 | Choose several | Ctrl + click adds or removes a row; Shift + click or Shift + Arrow chooses a range |
 | Copy the chosen files, paths or names | The bar that appears above the status line, or right-click |
-| Windows menu | Right-click, **Windows menu…**, or Shift + F10 (or the Menu key) on the chosen rows: the same menu Explorer shows (Open with, Send to, Properties, and entries from programs such as 7-Zip). Delete, Cut, Rename and Create shortcut are hidden unless you turn on Settings, General, **Delete and rename in the Windows menu** |
+| Windows menu | Right-click, **Windows menu…**, or Shift + F10 (or the Menu key) on the chosen rows: the same menu Explorer shows (Open with, Send to, Properties, and entries from programs such as 7-Zip). Delete, Cut, Rename and Create shortcut are hidden unless you turn on Settings, General, **Rename and delete files** |
+| Rename or delete (opt-in) | With Settings, General, **Rename and delete files** on: right-click, **Rename** (F2) or **Delete** (Ctrl + Delete). Delete moves the chosen items to the Recycle Bin after you confirm. A folder goes with everything inside it |
 | Run your own action | Right-click, then the action's name. Actions are made in Settings, **Actions** (see below) |
 | Pin a file or folder | Right-click, or the Pin button on the selection bar. Pinned items live under Tools, Pinned and recent files |
 | Export every result | The Export button: copy or save all results (up to 200,000) as paths or as a CSV file |
@@ -167,7 +168,7 @@ All filters combine with each other and with your search text.
 
 **Actions** (Settings, Actions) start a program of your choice on the chosen files. Each has a name (what the right-click menu shows), a program (a name found on the PATH such as `code`, or a full path) and arguments. In the arguments `{path}` is the full path, `{name}` the file name and `{dir}` its folder; words in double quotes stay together, and a path with spaces is always passed as one argument. With empty arguments the file's path is used. Buster starts the program once for each chosen file, up to 10 at a time, in the file's folder, and does not wait for it. Examples: name `Edit in VS Code`, program `code`, arguments `{path}`; name `Terminal here`, program `wt`, arguments `-d "{dir}"`. Actions are programs you set up yourself, so only add ones you trust.
 
-Buster itself never changes files from the results list. The Windows menu is Windows' own: by default it hides Delete, Cut, Rename and Create shortcut (entries that other programs add, such as a bulk renamer, are theirs and stay). With several files from different folders Windows can only build the menu for the first one. The only feature that removes files is the duplicate finder, described below.
+Unless you turn on **Rename and delete files** (Settings, General; off by default), Buster itself never changes files from the results list. With it on, **Rename** (F2) renames one item in its own folder and refuses a name that already exists or that Windows does not allow; **Delete** (Ctrl + Delete) asks first and then moves up to 200 items to the Recycle Bin, where you can restore them. The same switch stops the Windows menu hiding its own Delete, Cut, Rename and Create shortcut. The Windows menu is Windows' own: by default it hides Delete, Cut, Rename and Create shortcut (entries that other programs add, such as a bulk renamer, are theirs and stay). With several files from different folders Windows can only build the menu for the first one. Apart from that opt-in, the only feature that removes files is the duplicate finder, described below.
 
 ## The quick search bar
 
