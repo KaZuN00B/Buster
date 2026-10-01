@@ -22,6 +22,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Pause live updates** (Tools menu, tray menu, or the status bar chip). While paused Buster stops reading changes; nothing is lost, they are read in when you resume.
 - **Search operators.** `!word` leaves a word out (`!\folder\` a folder), `a|b` accepts either, `*` and `?` make a pattern for the whole name (`*.pdf`, `report*`), and `regex:...` matches a regular expression (linear time, ignores case; a broken one is explained instead of searched). They combine with each other, the typed filters and the quick bar, and `regex:` is completed as you type.
 - **Pinned and recent files** (Tools menu). Pin results from the right-click menu or the selection bar; the last 30 files opened from Buster (main window or quick bar) are listed too. Open, show in Explorer, unpin or clear from one dialog. Recent files follow "Remember my searches" and are erased when it is turned off. Stored in `library.json` beside the settings; the page only ever names a list position, never a path.
+- **Quick bar shows pinned and recent files** while its box is empty (up to five of each, only those still on disk). Arrows choose, Enter opens, Ctrl+Enter shows in Explorer.
 - **What fills the index** (Settings > Indexing): the folders that hold the most files, each with a one-click **Leave out**.
 
 ### Fixed

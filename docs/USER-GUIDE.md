@@ -154,6 +154,8 @@ The quick search bar is a small box that opens above whatever you are doing, so 
 
 The bar shows the best matches first (the same order as **Sort: Best match**), at most eight rows, and understands the same [typed filters](#typing-filters).
 
+While the box is empty it lists your pinned files and the files you opened lately (up to five of each, only those still on disk); the arrow keys, **Enter** and **Ctrl + Enter** work on them as on results. See [Working with results](#working-with-results) for pinning.
+
 | Key | What it does |
 |---|---|
 | ↑ / ↓ | Move the selection |

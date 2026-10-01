@@ -1,7 +1,7 @@
 'use client';
-import { Search, X } from 'lucide-react';
+import { Clock, Pin, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, on, type QuickReply, type Status } from '../lib/api';
+import { api, on, type Library, type QuickReply, type Status } from '../lib/api';
 import { elidePath, formatAgo, formatSize, highlight } from '../lib/format';
 import { tokenFilters } from '../lib/kinds';
 import { useSettings } from '../lib/settings';
@@ -11,6 +11,8 @@ import { KindIcon } from './view';
 
 /** Transparent space around the card for its shadow. Keep in step with `.qwrap` in globals.css. */
 const MARGIN = 14;
+/** Pinned and recent files offered while the box is empty. */
+const LIB_ROWS = 5;
 
 /** The small search box that the global shortcut opens. Best matches first, a few rows, keyboard only. */
 export function QuickScreen() {
@@ -20,6 +22,7 @@ export function QuickScreen() {
   const [sel, setSel] = useState(0);
   const [status, setStatus] = useState<Status | null>(null);
   const [note, setNote] = useState('');
+  const [lib, setLib] = useState<Library | null>(null);
   /** Counts appearances: each one focuses the box and selects its text once the new text is on screen. */
   const [shown, setShown] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -33,6 +36,14 @@ export function QuickScreen() {
   const parsed = useMemo(() => parseTokens(query, typing), [query, typing]);
   const terms = useMemo(() => nameTerms(parsed.text), [parsed.text]);
   const rows = reply?.rows ?? [];
+  // while the box is empty: pinned files, then recently opened ones (only those still on disk)
+  const libItems = useMemo(() => {
+    if (reply || !lib) return [];
+    const pick = (kind: 'pinned' | 'recent') =>
+      lib[kind].flatMap((it, index) => (it.exists ? [{ ...it, kind, index }] : [])).slice(0, LIB_ROWS);
+    return [...pick('pinned'), ...pick('recent')];
+  }, [reply, lib]);
+  const shownCount = rows.length || libItems.length;
   const ready = status?.state === 'ready' || status?.state === 'rebaselining';
 
   const run = useCallback(async (q: string) => {
@@ -69,6 +80,8 @@ export function QuickScreen() {
 
   // Every time the bar appears: take the text it was asked to start with (if any), search again, and focus the box.
   const appeared = useCallback(() => {
+    void api.libraryList().then(setLib).catch(() => {});
+    setSel(0);
     void api.quickTake().then((pending) => {
       if (pending !== null) {
         setQuery(pending);
@@ -132,6 +145,14 @@ export function QuickScreen() {
     remember();
     api.quickAct(reply.seq, i, action).catch((e) => setNote(String(e).includes('no longer') ? 'That file no longer exists.' : 'Could not open it. Search again.'));
   };
+  const openLib = (i: number, action: 'open' | 'reveal') => {
+    const it = libItems[i];
+    if (!it) return;
+    api
+      .libraryOpen(it.kind, it.index, action)
+      .then(() => api.quickHide())
+      .catch((e) => (setNote(String(e).includes('no longer') ? 'That file no longer exists.' : 'Could not open it.'), void api.libraryList().then(setLib)));
+  };
   const copyPath = async () => {
     const r = rows[sel];
     if (!r) return;
@@ -154,7 +175,7 @@ export function QuickScreen() {
       cycleHistory(e.key === 'ArrowUp' ? 1 : -1);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      if (rows.length) setSel((s) => (s + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length);
+      if (shownCount) setSel((s) => (s + (e.key === 'ArrowDown' ? 1 : shownCount - 1)) % shownCount);
     } else if (e.key === 'Tab') {
       e.preventDefault(); // focus stays in the box; Tab completes the filter being typed
       const s = suggest(query, folders)[0];
@@ -162,6 +183,7 @@ export function QuickScreen() {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (e.altKey) (remember(), void api.quickToMain(query));
+      else if (!rows.length && libItems.length) openLib(sel, e.ctrlKey ? 'reveal' : 'open');
       else if (e.shiftKey) void copyPath();
       else act(e.ctrlKey ? 'reveal' : 'open');
     }
@@ -181,7 +203,7 @@ export function QuickScreen() {
             placeholder="Search files and folders"
             aria-label="Quick search"
             role="combobox"
-            aria-expanded={rows.length > 0}
+            aria-expanded={shownCount > 0}
             aria-controls="qlist"
             onChange={(e) => ((histIdx.current = -1), change(e.target.value))}
             onKeyDown={onKey}
@@ -224,6 +246,25 @@ export function QuickScreen() {
                 <div className="qmeta">
                   {!r.isDir && <span>{formatSize(r.size)}</span>}
                   <span>{formatAgo(r.modified)}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {libItems.length > 0 && (
+          <ul className="qlist" role="listbox" id="qlist" aria-label="Pinned and recent files">
+            {libItems.map((it, i) => (
+              <li key={`${it.kind}-${it.path}`} role="option" aria-selected={i === sel} className={'qrow' + (i === sel ? ' on' : '')} onMouseMove={() => i !== sel && setSel(i)} onClick={() => openLib(i, 'open')}>
+                {it.kind === 'pinned' ? <Pin size={18} /> : <Clock size={18} />}
+                <div className="qtext">
+                  <div className="qname">{it.name}</div>
+                  <div className="qpath" title={it.path}>
+                    {elidePath(it.path.slice(0, Math.max(0, it.path.length - it.name.length - 1)) || it.path, 64)}
+                  </div>
+                </div>
+                <div className="qmeta">
+                  <span>{it.kind === 'pinned' ? 'Pinned' : 'Recent'}</span>
                 </div>
               </li>
             ))}
