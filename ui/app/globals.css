@@ -1175,3 +1175,123 @@ kbd {
   color: var(--danger);
   max-width: 260px;
 }
+
+/* ---- type dropdown (replaces the overflowing chip strip) ---- */
+.toolbar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.typemenu {
+  position: relative;
+  flex: none;
+}
+.tbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  font-size: 13px;
+}
+.tbtn:hover {
+  background: var(--row-hover);
+}
+.tbtn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 250px;
+  max-height: min(70vh, 460px);
+  overflow: auto;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+}
+.phead {
+  padding: 8px 8px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.pitem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+}
+.pitem:hover {
+  background: var(--row-hover);
+}
+.pitem span {
+  flex: 1;
+}
+.pitem svg:not(.pcheck) {
+  color: var(--muted);
+}
+.pcheck {
+  color: var(--accent);
+}
+.pfoot {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 8px 2px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.tags {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 99px;
+  border: 0;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.tag:hover {
+  filter: brightness(1.1);
+}
+
+.toolbar {
+  position: relative;
+  z-index: 30; /* its popovers must paint above the results panel */
+}
+
+.controls {
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.zoom {
+  min-width: 56px;
+  width: 96px;
+  flex: 0 1 96px;
+}

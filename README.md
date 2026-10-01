@@ -25,7 +25,7 @@
 - **Live.** Creating, renaming or deleting a file shows up in results in about 30 ms. If the journal is reset, Buster detects it and re-indexes instead of going stale.
 - **Thumbnails.** Photos, videos and PDFs get real previews from the same Windows providers Explorer uses, with file-type icons as a fallback.
 - **Explorer-style scaling.** Ctrl + mouse wheel (or trackpad pinch) resizes thumbnails from 16 to 320 px. Below 40 px the view becomes a details list.
-- **Type filters.** One click for Photos, Videos, Audio, PDF, Word, Excel, PowerPoint, Text and code, Archives, Apps and Folders. Combine filters with search text.
+- **Type filters.** A Type dropdown with tick boxes for Photos, Videos, Audio, PDF, Word, Excel, PowerPoint, Text and code, Archives, Apps, Folders and your own types; selected filters show as removable tags. Combine them with search text.
 - **Search syntax.** Separate words must all match the file name. A word containing `\` matches against the full path, for example `users\ .png`.
 - **Duplicate finder.** Tools > Find duplicates groups files with the same name and size (or the same name, to find versions) straight from the index in about 0.3 s for 1.4M files, marks the newest copy, and lets you move the older ones to the Recycle Bin. "Verify contents" reads the copies and compares SHA-256 hashes. Nothing is deleted without confirmation, one copy always stays, and Windows asks first if a drive has no Recycle Bin.
 - **Size and date filters, largest files.** Filter by size (over 1 MB to over 1 GB, under 100 KB) and modified date (today to older than a year), and sort the whole index by size or date: the largest 100 of 1.4M files appear in about 80 ms.
@@ -41,7 +41,11 @@
 |---|---|
 | ![PDF filter with thumbnails](docs/screenshots/pdf.png) | ![Details list view](docs/screenshots/list.png) |
 
-The screenshots use generated sample files, not real user data.
+| Duplicate finder | Settings |
+|---|---|
+| ![Duplicate finder](docs/screenshots/duplicates.png) | ![Settings and drives](docs/screenshots/drives.png) |
+
+The screenshots use generated sample files and demo data, not real user data.
 
 ## Install
 

@@ -4,6 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- The row of file-type buttons is now a single Type dropdown with tick boxes (built-in and your own types) plus removable tags for active filters. The toolbar wraps on narrow windows instead of scrolling sideways or overlapping.
+
 ### Added (Phase 3: every drive)
 - Folder-walking indexer for exFAT, FAT32, ReFS, USB and SD drives and, optionally, mapped network drives, with a live change watcher (`ReadDirectoryChangesW`) that diffs each changed folder against what is indexed, so renames, moved folders and bursts are handled. Junctions and symlinks are listed but not followed.
 - Drive hot-plug: drives that appear are indexed and drives that disappear are removed within a few seconds; a change in the set of fixed NTFS drives triggers a rescan.

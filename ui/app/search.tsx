@@ -1,7 +1,7 @@
 'use client';
 import {
   AppWindow, ArrowDown, ArrowUp, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, FolderOpen, LayoutGrid, List,
-  PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files,
+  PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files, ChevronDown, Check, ListFilter,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchArgs, type SearchReply, type SortKey, type Status, type VolumeInfo } from '../lib/api';
@@ -348,7 +348,6 @@ export function SearchScreen({ status }: { status: Status }) {
   const cols = settings.columns;
   const colTemplate = ['minmax(160px, 2fr)', cols.path && 'minmax(180px, 3fr)', cols.size && '92px', cols.modified && '150px'].filter(Boolean).join(' ');
   const visibleFilters = FILTERS.filter((f) => !settings.hiddenFilters.includes(f.id));
-  const adhoc = filters.filter((f) => f.startsWith('x:'));
 
   return (
     <div className="app">
@@ -386,31 +385,21 @@ export function SearchScreen({ status }: { status: Status }) {
       ) : (
         <>
       <div className="toolbar glass">
-        <div className="chips" role="group" aria-label="Filter by type">
-          <button className={'fchip' + (filters.length === 0 ? ' on' : '')} onClick={() => changeFilters([])}>
-            All
-          </button>
-          {visibleFilters.map((f) => (
-            <button key={f.id} className={'fchip' + (filters.includes(f.id) ? ' on' : '')} aria-pressed={filters.includes(f.id)} onClick={() => toggleFilter(f.id)}>
-              <f.icon size={14} />
-              {f.label}
-            </button>
-          ))}
-          {settings.customTypes.map((t) => (
-            <button key={t.id} className={'fchip' + (filters.includes(`c:${t.id}`) ? ' on' : '')} aria-pressed={filters.includes(`c:${t.id}`)} title={t.extensions.map((e) => `.${e}`).join(' ')} onClick={() => toggleFilter(`c:${t.id}`)}>
-              <Tag size={14} />
-              {t.name}
-            </button>
-          ))}
-          {adhoc.map((f) => (
-            <button key={f} className="fchip on adhoc" onClick={() => toggleFilter(f)} title="Remove this filter">
-              .{f.slice(2)}
+        <TypeMenu
+          filters={filters}
+          builtin={visibleFilters}
+          custom={settings.customTypes}
+          onToggle={toggleFilter}
+          onClear={() => changeFilters([])}
+          onMore={() => setDialog('types')}
+        />
+        <div className="tags" aria-label="Active type filters">
+          {filters.map((f) => (
+            <button key={f} className="tag" onClick={() => toggleFilter(f)} title="Remove this filter">
+              {labelOf(f, settings.customTypes)}
               <X size={12} />
             </button>
           ))}
-          <button className="fchip" onClick={() => setDialog('types')} title="Browse every file type (Ctrl+T)">
-            More types…
-          </button>
         </div>
         <div className="controls">
           <select className="select" value={sizeF} onChange={(e) => changeSize(e.target.value)} aria-label="Filter by size">
@@ -546,6 +535,76 @@ export function SearchScreen({ status }: { status: Status }) {
       )}
       {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
       {dialog === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}
+    </div>
+  );
+}
+
+const labelOf = (id: string, custom: { id: string; name: string }[]) =>
+  id.startsWith('x:') ? `.${id.slice(2)}` : id.startsWith('c:') ? (custom.find((t) => `c:${t.id}` === id)?.name ?? 'Custom') : (FILTERS.find((f) => f.id === id)?.label ?? id);
+
+/** One "Type" button with a tick-list popover instead of a row of buttons that overflows the toolbar. */
+function TypeMenu({
+  filters, builtin, custom, onToggle, onClear, onMore,
+}: {
+  filters: string[];
+  builtin: readonly (typeof FILTERS)[number][];
+  custom: { id: string; name: string; extensions: string[] }[];
+  onToggle: (id: string) => void;
+  onClear: () => void;
+  onMore: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => !root.current?.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && (e.stopPropagation(), setOpen(false));
+    document.addEventListener('mousedown', down);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      document.removeEventListener('mousedown', down);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [open]);
+
+  const label = filters.length === 0 ? 'All' : filters.length === 1 ? labelOf(filters[0], custom) : `${filters.length} selected`;
+  const item = (id: string, text: string, icon: React.ReactNode, hint?: string) => (
+    <label key={id} className="pitem" title={hint}>
+      <input type="checkbox" checked={filters.includes(id)} onChange={() => onToggle(id)} />
+      {icon}
+      <span>{text}</span>
+      {filters.includes(id) && <Check size={14} className="pcheck" />}
+    </label>
+  );
+  return (
+    <div className="typemenu" ref={root}>
+      <button className={'tbtn' + (filters.length ? ' active' : '')} aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <ListFilter size={15} />
+        Type: <b>{label}</b>
+        <ChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="pop glass" role="group" aria-label="File types">
+          <button className="pitem all" onClick={() => (onClear(), setOpen(false))}>
+            <span>All files</span>
+            {filters.length === 0 && <Check size={14} className="pcheck" />}
+          </button>
+          <div className="phead">Built-in</div>
+          {builtin.map((f) => item(f.id, f.label, <f.icon size={15} />))}
+          {custom.length > 0 && <div className="phead">Your types</div>}
+          {custom.map((t) => item(`c:${t.id}`, t.name, <Tag size={15} />, t.extensions.map((e) => `.${e}`).join(' ')))}
+          <div className="pfoot">
+            <button className="link" onClick={() => (onMore(), setOpen(false))}>
+              Browse all file types…
+            </button>
+            {filters.length > 0 && (
+              <button className="link" onClick={() => (onClear(), setOpen(false))}>
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
