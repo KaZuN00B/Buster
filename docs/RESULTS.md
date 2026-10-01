@@ -7,9 +7,16 @@ Everything here was measured, not estimated. Test machine: Windows 11 Pro, 12 lo
 | Criterion | Result | Conditions |
 |---|---|---|
 | Full MFT scan | **about 4 s** for 1.34M records (about 3 s per million) | `C:`; read-bound: 2.6 s waiting for the disk, 0.5 s parsing, 0.5 s inserting |
+| Start from the saved index | **0.12 s** until results are shown, against 4.64 s without it | `C:`, 1.47M records, release build, saved copy from the previous run (`cargo run --release -p buster-engine --example restart`) |
+| Save on exit | 0.78 s; file 159 MB | Same index |
+| Folder rules | 1.47M records without rules, 1.19M with `node_modules` skipped; the saved index of the old rules was discarded | Same machine |
 | Index memory | **about 104 B per file**; 138 MB at 1.34M files | Heap capacity of all columns and arenas |
 | Filename query, real volume | **1 to 3 ms** first page | 1.34M records, queries `windows`, `notepad.exe`, 100 rows |
 | Start screen (everything, name order) | **0.3 to 4 ms** first page | 1.47M records |
+| Best match, first 8 results (quick bar) | `notepad` 5 ms, `report` 5 ms, `doc` 4.5 ms, `windows` 10 ms; one letter (`e`: 1.0M matches, `a`: 0.86M) 26 and 37 ms | 1.47M records, real app. Ranking every match took 217 and 178 ms for the one-letter queries before the first-word shortcut |
+| Narrow bar (facets of the results) | 107 ms for 1.01M matches (`e`), eight biggest folders with full paths | 1.47M records, real app |
+| Quick bar, shortcut to visible window | 0.14 to 0.35 s the first time (creates the window), 30 to 75 ms afterwards | Real app, key press injected by a script |
+| Quick bar memory | about 100 to 110 MB of web view memory while its window exists; closed after ten idle minutes, back in 0.15 to 0.2 s | Real app |
 | Worst-case substring, first page, p95 | 5.8 ms at 5M, **11.5 ms at 10M** | Synthetic names, no match so the whole index is scanned, 12 threads |
 | Path-only query (`folder\`) | about 170 ms to count all matches; first page with a name word about 25 ms | 1.4M records; builds each directory path once |
 | Exact top-100 by size | **80 ms** | 1.47M files, whole index, then page 2 continues in order |
@@ -64,7 +71,7 @@ First samples from the status bar in the real app: keystroke to painted results 
 
 ## Known gaps
 
-- The index is rebuilt on every start; a saved index and a background service are planned.
+- The saved index is rewritten in full each time (about 0.8 s); incremental saving and a background service are planned.
 - The duplicate list shows the 2,000 largest groups.
 - Only synthetic data was used above 1.5M records.
 - The installer's install and uninstall flows were checked by building and launching the packaged executables, not by a full clean-machine install test.

@@ -1,12 +1,18 @@
 //! Buster engine: owns the live index. NTFS fixed drives are read from the MFT and kept current from the USN journal;
-//! every other drive (exFAT, FAT32, ReFS, USB sticks, optionally network shares) is walked and watched, and appears and
-//! disappears as it is plugged in or removed. Reusable by the UI process now and by a service later (ADR D1).
+//! every other drive (exFAT, FAT32, ReFS, USB sticks, optionally network shares) is walked and watched, and appears
+//! and disappears as it is plugged in or removed. The index is saved to disk, so a later start shows every file at
+//! once and only replays what changed (journal) or re-walks the drive in the background. Reusable by the UI process
+//! now and by a service later (ADR D1).
 
-use buster_core::{Builder, ExtStat, Generation, Index, Query};
+mod cache;
+
+pub use buster_core::Facets;
+use buster_core::{Builder, Change, ExtStat, Generation, Index, Query, ScopeRules, ScopeState};
 use buster_ntfs::{JournalState, NtfsError, Volume, WatchEnd};
 use buster_walk::{DriveInfo, DriveKind};
 use serde::Serialize;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -15,6 +21,8 @@ use std::time::{Duration, Instant};
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     Starting,
+    /// First run: waiting for the user to choose what to index.
+    Setup,
     /// Not elevated: MFT access impossible. UI must offer "restart as administrator".
     NeedsElevation,
     #[serde(rename_all = "camelCase")]
@@ -31,8 +39,10 @@ pub enum Status {
         index_mb: f64,
         scan_secs: f64,
         volumes: Vec<String>,
+        /// The index came from the saved copy and was brought up to date, instead of scanning from scratch.
+        from_cache: bool,
     },
-    /// Journal invalid or wrapped, or a drive was added or removed; re-scan in progress.
+    /// Journal invalid or wrapped, or a drive or the scope changed; re-scan in progress.
     Rebaselining {
         reason: String,
     },
@@ -78,6 +88,17 @@ impl Default for DriveConfig {
     }
 }
 
+pub struct EngineOptions {
+    pub drives: DriveConfig,
+    pub rules: ScopeRules,
+    /// Where the saved index lives; None disables saving (tests).
+    pub cache_path: Option<PathBuf>,
+    /// Cache files from another version are ignored.
+    pub app_version: String,
+    /// Do not scan until `begin` is called (first-run setup).
+    pub wait_for_setup: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Plan {
     /// Fixed NTFS: read the MFT.
@@ -87,9 +108,13 @@ enum Plan {
     Off,
 }
 
-fn plan(d: &DriveInfo, cfg: &DriveConfig) -> Plan {
+fn plan(d: &DriveInfo, cfg: &DriveConfig, rules: &ScopeRules) -> Plan {
     if cfg.excluded.contains(&d.letter) {
         return Plan::Off;
+    }
+    let inc = rules.include_volumes();
+    if !inc.is_empty() && !inc.contains(&d.letter.to_ascii_uppercase()) {
+        return Plan::Off; // "only these folders" and none of them is on this drive
     }
     match d.kind {
         DriveKind::Fixed if d.fs.eq_ignore_ascii_case("NTFS") => Plan::Mft,
@@ -107,6 +132,14 @@ struct Runtime {
     message: String,
 }
 
+/// What a valid saved index contributes at start.
+struct CacheHit {
+    snapshot: buster_core::Snapshot,
+    scope: ScopeState,
+    /// NTFS volumes whose journal can be replayed from the saved cursor.
+    resume: HashMap<u8, JournalState>,
+}
+
 pub struct Engine {
     index: OnceLock<Arc<Index>>,
     status: Mutex<Status>,
@@ -115,14 +148,25 @@ pub struct Engine {
     on_volumes: Box<dyn Fn(&[VolumeInfo]) + Send + Sync>,
     stop: AtomicBool,
     rescan: AtomicBool,
+    waiting: AtomicBool,
     config: Mutex<DriveConfig>,
+    rules: Mutex<ScopeRules>,
+    scope: Mutex<ScopeState>,
+    cache_path: Option<PathBuf>,
+    app_version: String,
     /// Drive letters currently served from the MFT.
     mft: Mutex<Vec<u8>>,
+    cursors: Mutex<HashMap<u8, JournalState>>,
+    serials: Mutex<HashMap<u8, u64>>,
     runtime: Mutex<HashMap<u8, Runtime>>,
     present: Mutex<Vec<DriveInfo>>,
     volumes: Mutex<Vec<VolumeInfo>>,
     /// Running folder-walk sources and their stop flags.
     walkers: Mutex<HashMap<u8, Arc<AtomicBool>>>,
+    /// Something changed since the index was last saved.
+    dirty: AtomicBool,
+    force_save: AtomicBool,
+    saving: Mutex<()>,
 }
 
 impl Engine {
@@ -130,11 +174,12 @@ impl Engine {
     /// `on_change` fires after every applied change batch (callers should coalesce); `on_volumes` whenever the
     /// list of drives or their state changes.
     pub fn start(
-        config: DriveConfig,
+        opts: EngineOptions,
         on_status: impl Fn(&Status) + Send + Sync + 'static,
         on_change: impl Fn() + Send + Sync + 'static,
         on_volumes: impl Fn(&[VolumeInfo]) + Send + Sync + 'static,
     ) -> Arc<Engine> {
+        let scope = ScopeState::new(&opts.rules);
         let e = Arc::new(Engine {
             index: OnceLock::new(),
             status: Mutex::new(Status::Starting),
@@ -143,12 +188,22 @@ impl Engine {
             on_volumes: Box::new(on_volumes),
             stop: AtomicBool::new(false),
             rescan: AtomicBool::new(false),
-            config: Mutex::new(config),
+            waiting: AtomicBool::new(opts.wait_for_setup),
+            config: Mutex::new(opts.drives),
+            rules: Mutex::new(opts.rules),
+            scope: Mutex::new(scope),
+            cache_path: opts.cache_path,
+            app_version: opts.app_version,
             mft: Mutex::new(Vec::new()),
+            cursors: Mutex::new(HashMap::new()),
+            serials: Mutex::new(HashMap::new()),
             runtime: Mutex::new(HashMap::new()),
             present: Mutex::new(Vec::new()),
             volumes: Mutex::new(Vec::new()),
             walkers: Mutex::new(HashMap::new()),
+            dirty: AtomicBool::new(false),
+            force_save: AtomicBool::new(false),
+            saving: Mutex::new(()),
         });
         let e2 = e.clone();
         std::thread::Builder::new()
@@ -156,6 +211,14 @@ impl Engine {
             .spawn(move || e2.run())
             .expect("spawn engine");
         e
+    }
+
+    /// First-run setup finished: use these choices and start indexing.
+    pub fn begin(&self, drives: DriveConfig, rules: ScopeRules) {
+        self.set_drive_config(drives);
+        *self.scope.lock().unwrap() = ScopeState::new(&rules);
+        *self.rules.lock().unwrap() = rules;
+        self.waiting.store(false, Ordering::Relaxed);
     }
 
     pub fn status(&self) -> Status {
@@ -169,6 +232,19 @@ impl Engine {
     /// Change which drives are indexed; takes effect within a couple of seconds.
     pub fn set_drive_config(&self, cfg: DriveConfig) {
         *self.config.lock().unwrap() = cfg;
+    }
+
+    /// Change which folders are indexed. Everything is scanned again under the new rules.
+    pub fn set_rules(&self, rules: ScopeRules) {
+        if *self.rules.lock().unwrap() == rules {
+            return;
+        }
+        *self.scope.lock().unwrap() = ScopeState::new(&rules);
+        *self.rules.lock().unwrap() = rules;
+        for s in self.walkers.lock().unwrap().values() {
+            s.store(true, Ordering::Relaxed); // walkers remove their files and are restarted by the drive monitor
+        }
+        self.rescan();
     }
 
     /// Ask the engine to rebuild the NTFS part of the index now (menu: Re-index).
@@ -190,6 +266,12 @@ impl Engine {
         }
     }
 
+    /// Stop everything and save the index (call once when the program exits; takes about a second).
+    pub fn shutdown(&self) {
+        self.stop();
+        self.save_cache();
+    }
+
     /// Current searchable generation, None until the first scan finishes.
     pub fn generation(&self) -> Option<Arc<Generation>> {
         self.index.get().map(|i| i.load())
@@ -198,6 +280,11 @@ impl Engine {
     fn set(&self, s: Status) {
         *self.status.lock().unwrap() = s.clone();
         (self.on_status)(&s);
+    }
+
+    fn changed(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
+        (self.on_change)();
     }
 
     fn set_runtime(&self, letter: u8, state: &str, files: u64, message: &str) {
@@ -214,15 +301,16 @@ impl Engine {
 
     /// Recompute the drive list from what is plugged in and what each drive is doing; notify only on change.
     fn refresh_volumes(&self) {
-        let (present, cfg) = (
+        let (present, cfg, rules) = (
             self.present.lock().unwrap().clone(),
             self.config.lock().unwrap().clone(),
+            self.rules.lock().unwrap().clone(),
         );
         let rt = self.runtime.lock().unwrap().clone();
         let list: Vec<VolumeInfo> = present
             .iter()
             .map(|d| {
-                let p = plan(d, &cfg);
+                let p = plan(d, &cfg, &rules);
                 let r = rt.get(&d.letter).cloned().unwrap_or_default();
                 VolumeInfo {
                     letter: format!("{}:", d.letter as char),
@@ -261,16 +349,182 @@ impl Engine {
 
     fn mft_candidates(&self) -> Vec<u8> {
         let cfg = self.config.lock().unwrap().clone();
+        let rules = self.rules.lock().unwrap().clone();
         let present = buster_walk::drives();
         *self.present.lock().unwrap() = present.clone();
         present
             .iter()
-            .filter(|d| plan(d, &cfg) == Plan::Mft)
+            .filter(|d| plan(d, &cfg, &rules) == Plan::Mft)
             .map(|d| d.letter)
             .collect()
     }
 
+    fn scoped_rules(&self) -> Option<ScopeRules> {
+        let r = self.rules.lock().unwrap().clone();
+        (!r.is_default()).then_some(r)
+    }
+
+    /// Drop changes that fall outside the folders the user chose to index.
+    fn filter(&self, changes: Vec<Change>) -> Vec<Change> {
+        if self.rules.lock().unwrap().is_default() {
+            return changes;
+        }
+        self.scope.lock().unwrap().filter_changes(changes)
+    }
+
+    // ------------------------------------------------------------------ saved index
+
+    fn try_load_cache(&self, rules: &ScopeRules, letters: &[u8]) -> Option<CacheHit> {
+        let path = self.cache_path.as_ref()?;
+        let loaded = cache::load(path, &self.app_version, rules).ok()?;
+        let (cfg, present) = (
+            self.config.lock().unwrap().clone(),
+            self.present.lock().unwrap().clone(),
+        );
+        let (mut resume, mut keep_walked, mut keep_mft) = (HashMap::new(), Vec::new(), Vec::new());
+        for cv in &loaded.header.volumes {
+            match cv.method.as_str() {
+                "mft" if letters.contains(&cv.letter) => {
+                    let state = JournalState {
+                        journal_id: cv.journal_id,
+                        next_usn: cv.next_usn,
+                    };
+                    let ok = Volume::open(cv.letter)
+                        .map(|v| v.serial() == cv.serial && v.can_resume(&state))
+                        .unwrap_or(false);
+                    if ok {
+                        resume.insert(cv.letter, state);
+                        keep_mft.push(cv.letter);
+                        self.serials.lock().unwrap().insert(cv.letter, cv.serial);
+                    }
+                }
+                "walk" => {
+                    let same = present.iter().any(|d| {
+                        d.letter == cv.letter
+                            && plan(d, &cfg, rules) == Plan::Walk
+                            && d.serial as u64 == cv.serial
+                    });
+                    if same {
+                        keep_walked.push(cv.letter);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let all: Vec<u8> = loaded.header.volumes.iter().map(|v| v.letter).collect();
+        let drop: Vec<u8> = all
+            .iter()
+            .copied()
+            .filter(|l| !keep_mft.contains(l) && !keep_walked.contains(l))
+            .collect();
+        let mut scope = loaded.scope;
+        for &l in &drop {
+            scope.forget(l);
+        }
+        let snapshot = if drop.is_empty() {
+            loaded.snapshot
+        } else {
+            Index::new(loaded.snapshot).load().rebuild_with(&drop, &[])
+        };
+        Some(CacheHit {
+            snapshot,
+            scope,
+            resume,
+        })
+    }
+
+    /// Save the live index and the journal cursors that go with it. The cursors are read *before* the snapshot is
+    /// taken, so the saved data is never older than its cursor: replaying a little extra is harmless, missing
+    /// changes is not.
+    pub fn save_cache(&self) {
+        let (Some(path), Some(index)) = (self.cache_path.as_ref(), self.index.get()) else {
+            return;
+        };
+        let _one_at_a_time = self.saving.lock().unwrap();
+        let cursors = self.cursors.lock().unwrap().clone();
+        let serials = self.serials.lock().unwrap().clone();
+        let mft = self.mft.lock().unwrap().clone();
+        let present = self.present.lock().unwrap().clone();
+        let ready_walked: Vec<u8> = {
+            let rt = self.runtime.lock().unwrap();
+            let w = self.walkers.lock().unwrap();
+            w.keys()
+                .copied()
+                .filter(|l| rt.get(l).is_some_and(|r| r.state == "ready"))
+                .collect()
+        };
+        let mut volumes = Vec::new();
+        for l in mft {
+            if let (Some(c), Some(s)) = (cursors.get(&l), serials.get(&l)) {
+                volumes.push(cache::CachedVolume {
+                    letter: l,
+                    method: "mft".into(),
+                    serial: *s,
+                    journal_id: c.journal_id,
+                    next_usn: c.next_usn,
+                });
+            }
+        }
+        for l in ready_walked {
+            if let Some(d) = present.iter().find(|d| d.letter == l) {
+                volumes.push(cache::CachedVolume {
+                    letter: l,
+                    method: "walk".into(),
+                    serial: d.serial as u64,
+                    journal_id: 0,
+                    next_usn: 0,
+                });
+            }
+        }
+        let rules = self.rules.lock().unwrap().clone();
+        let header = cache::Header {
+            app_version: self.app_version.clone(),
+            rules: rules.fingerprint(),
+            volumes,
+            saved_unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        };
+        let snap = index.load().to_snapshot();
+        let scope = self.scope.lock().unwrap().clone();
+        self.dirty.store(false, Ordering::Relaxed);
+        if cache::save(path, &header, &snap, &scope).is_err() {
+            self.dirty.store(true, Ordering::Relaxed); // try again later
+        }
+    }
+
+    /// Saves after the first scan, then at most every five minutes while things change.
+    fn saver(self: Arc<Self>) {
+        let mut last = Instant::now();
+        loop {
+            for _ in 0..25 {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let forced = self.force_save.swap(false, Ordering::Relaxed);
+            if forced
+                || (self.dirty.load(Ordering::Relaxed) && last.elapsed() > Duration::from_secs(300))
+            {
+                self.save_cache();
+                last = Instant::now();
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ main loop
+
     fn run(self: Arc<Self>) {
+        if self.waiting.load(Ordering::Relaxed) {
+            self.set(Status::Setup);
+            while self.waiting.load(Ordering::Relaxed) {
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         let mut first = true;
         loop {
             if !buster_ntfs::is_elevated() {
@@ -278,63 +532,103 @@ impl Engine {
                 return;
             }
             let t0 = Instant::now();
+            let rules = self.rules.lock().unwrap().clone();
+            let scope_rules = (!rules.is_default()).then_some(rules.clone());
             let letters = self.mft_candidates();
-            for &l in &letters {
-                self.set_runtime(l, "scanning", 0, "");
-            }
-            let (b, journals, counts) = match self.scan_all(&letters, first) {
-                Ok(s) => s,
-                Err(NtfsError::NeedsElevation) => {
-                    self.set(Status::NeedsElevation);
-                    return;
-                }
-                Err(e) => {
-                    self.set(Status::Error {
-                        message: e.to_string(),
-                    });
-                    return;
-                }
-            };
-            let records = b.len() as u64;
-            let replace: Vec<u8> = {
-                let mut r = self.mft.lock().unwrap().clone();
-                r.extend(&letters);
-                r
-            };
-            match self.index.get() {
-                Some(i) => i.rebase_builder(b, &replace),
-                None => {
-                    let _ = self.index.set(Arc::new(Index::new(b.finish())));
-                }
-            }
-            *self.mft.lock().unwrap() = letters.clone();
-            for (l, n) in letters.iter().zip(&counts) {
-                self.set_runtime(*l, "ready", *n, "");
-            }
-            let index = self.index.get().unwrap().clone();
-            self.set(Status::Ready {
-                records,
-                index_mb: index.load().heap_bytes() as f64 / 1e6,
-                scan_secs: t0.elapsed().as_secs_f64(),
-                volumes: letters.iter().map(|&c| format!("{}:", c as char)).collect(),
-            });
-            (self.on_change)();
+
+            // 1. The saved index, if valid, is on screen straight away; whatever changed is caught up afterwards.
+            let mut resume: HashMap<u8, JournalState> = HashMap::new();
+            let mut from_cache = false;
             if first {
-                first = false;
-                let me = self.clone();
-                std::thread::Builder::new()
-                    .name("buster-drives".into())
-                    .spawn(move || me.monitor())
-                    .expect("spawn drive monitor");
+                if let Some(hit) = self.try_load_cache(&rules, &letters) {
+                    resume = hit.resume;
+                    *self.scope.lock().unwrap() = hit.scope;
+                    let index = Arc::new(Index::new(hit.snapshot));
+                    let _ = self.index.set(index);
+                    *self.mft.lock().unwrap() = resume.keys().copied().collect();
+                    self.publish_ready(t0, &letters, true);
+                    from_cache = true;
+                }
             }
 
-            // One watcher thread per volume; any invalidation ends them all and triggers a re-baseline.
+            // 2. Scan the NTFS volumes that cannot be resumed (all of them without a usable saved index).
+            let to_scan: Vec<u8> = letters
+                .iter()
+                .copied()
+                .filter(|l| !resume.contains_key(l))
+                .collect();
+            let removed: Vec<u8> = self
+                .mft
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .filter(|l| !letters.contains(l))
+                .collect();
+            let mut journals = resume.clone();
+            if !to_scan.is_empty() || !removed.is_empty() || self.index.get().is_none() {
+                for &l in &to_scan {
+                    self.set_runtime(l, "scanning", 0, "");
+                }
+                let (b, js) =
+                    match self.scan_all(&to_scan, !from_cache && self.index.get().is_none()) {
+                        Ok(s) => s,
+                        Err(NtfsError::NeedsElevation) => {
+                            self.set(Status::NeedsElevation);
+                            return;
+                        }
+                        Err(e) => {
+                            self.set(Status::Error {
+                                message: e.to_string(),
+                            });
+                            return;
+                        }
+                    };
+                let index = self
+                    .index
+                    .get_or_init(|| Arc::new(Index::new(Builder::default().finish())))
+                    .clone();
+                let mut replace = to_scan.clone();
+                replace.extend(&removed);
+                let delta = index.rebase_builder(b, &replace, scope_rules.as_ref());
+                {
+                    let mut sc = self.scope.lock().unwrap();
+                    for &l in &removed {
+                        sc.forget(l);
+                    }
+                    sc.absorb(delta);
+                }
+                journals.extend(to_scan.iter().copied().zip(js));
+                *self.mft.lock().unwrap() = letters.clone();
+                self.publish_ready(t0, &letters, false);
+            }
+            *self.mft.lock().unwrap() = letters.clone();
+            *self.cursors.lock().unwrap() = journals.clone();
+            let index = self.index.get().unwrap().clone();
+            if !from_cache || !to_scan.is_empty() {
+                self.force_save.store(true, Ordering::Relaxed); // the saved copy no longer matches
+            }
+            if first {
+                first = false;
+                for task in [
+                    Engine::monitor as fn(Arc<Engine>),
+                    Engine::saver as fn(Arc<Engine>),
+                ] {
+                    let me = self.clone();
+                    std::thread::Builder::new()
+                        .name("buster-background".into())
+                        .spawn(move || task(me))
+                        .expect("spawn background task");
+                }
+            }
+
+            // 3. One watcher thread per volume; any invalidation ends them all and triggers a re-baseline.
             let run_stop = Arc::new(AtomicBool::new(false));
             let invalid: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
             let handles: Vec<_> = letters
                 .iter()
-                .zip(journals)
-                .map(|(&letter, js)| {
+                .map(|&letter| {
+                    let start = journals.get(&letter).copied();
                     let (index, run_stop, invalid, me) = (
                         index.clone(),
                         run_stop.clone(),
@@ -342,12 +636,18 @@ impl Engine {
                         self.clone(),
                     );
                     std::thread::spawn(move || {
-                        let end = match Volume::open(letter) {
-                            Ok(v) => v.watch(js, &run_stop, |changes, _| {
-                                index.apply(changes);
-                                (me.on_change)();
+                        let end = match (Volume::open(letter), start) {
+                            (Ok(v), Some(js)) => v.watch(js, &run_stop, |changes, state| {
+                                let changes = me.filter(changes);
+                                if !changes.is_empty() {
+                                    index.apply(changes);
+                                    me.changed();
+                                }
+                                // the cursor moves only after the changes are in the index
+                                me.cursors.lock().unwrap().insert(letter, state);
                             }),
-                            Err(e) => WatchEnd::Invalidated(e.to_string()),
+                            (Err(e), _) => WatchEnd::Invalidated(e.to_string()),
+                            (_, None) => WatchEnd::Invalidated("no journal position".into()),
                         };
                         if let WatchEnd::Invalidated(why) = end {
                             *invalid.lock().unwrap() = Some(format!("{}: {why}", letter as char));
@@ -373,7 +673,7 @@ impl Engine {
             let manual = self.rescan.swap(false, Ordering::Relaxed);
             let reason = invalid.lock().unwrap().take().unwrap_or_else(|| {
                 if manual {
-                    "drives changed or manual re-index".into()
+                    "drives or folders changed, or manual re-index".into()
                 } else {
                     "watcher stopped".into()
                 }
@@ -382,21 +682,48 @@ impl Engine {
         }
     }
 
+    /// Per-volume counts for the drive list, and the Ready status.
+    fn publish_ready(&self, t0: Instant, letters: &[u8], from_cache: bool) {
+        let Some(index) = self.index.get() else {
+            return;
+        };
+        let g = index.load();
+        let counts = g.volume_counts();
+        for (&l, &n) in &counts {
+            let state = self
+                .runtime
+                .lock()
+                .unwrap()
+                .get(&l)
+                .map(|r| r.state.clone());
+            if state.as_deref() != Some("scanning") || letters.contains(&l) {
+                self.set_runtime(l, "ready", n, "");
+            }
+        }
+        self.set(Status::Ready {
+            records: g.len() as u64,
+            index_mb: g.heap_bytes() as f64 / 1e6,
+            scan_secs: t0.elapsed().as_secs_f64(),
+            volumes: letters.iter().map(|&c| format!("{}:", c as char)).collect(),
+            from_cache,
+        });
+        self.changed();
+    }
+
     /// Scan the MFT of every letter into one Builder (not yet finished, so walked drives can be merged in).
-    #[allow(clippy::type_complexity)]
     fn scan_all(
         &self,
         letters: &[u8],
         report: bool,
-    ) -> Result<(Builder, Vec<JournalState>, Vec<u64>), NtfsError> {
+    ) -> Result<(Builder, Vec<JournalState>), NtfsError> {
         let mut b = Builder::with_capacity(1_000_000, 24);
-        let (mut journals, mut counts) = (Vec::new(), Vec::new());
+        let mut journals = Vec::new();
         for (n, &letter) in letters.iter().enumerate() {
             let mut vol = Volume::open(letter)?;
+            self.serials.lock().unwrap().insert(letter, vol.serial());
             let last = Mutex::new(Instant::now() - Duration::from_secs(1));
             let name = format!("{}:", letter as char);
             let (vt, vn) = (letters.len() as u32, n as u32);
-            let before = b.len();
             let j = vol.scan(&mut b, &|done, total| {
                 if !report {
                     return;
@@ -414,9 +741,8 @@ impl Engine {
                 }
             })?;
             journals.push(j);
-            counts.push((b.len() - before) as u64);
         }
-        Ok((b, journals, counts))
+        Ok((b, journals))
     }
 
     /// Every couple of seconds: notice drives that appeared or vanished, start and stop folder walkers, and ask for an
@@ -430,12 +756,13 @@ impl Engine {
                 std::thread::sleep(Duration::from_millis(200));
             }
             let cfg = self.config.lock().unwrap().clone();
+            let rules = self.rules.lock().unwrap().clone();
             let present = buster_walk::drives();
             *self.present.lock().unwrap() = present.clone();
 
             let mut want_mft: Vec<u8> = present
                 .iter()
-                .filter(|d| plan(d, &cfg) == Plan::Mft)
+                .filter(|d| plan(d, &cfg, &rules) == Plan::Mft)
                 .map(|d| d.letter)
                 .collect();
             let mut have_mft = self.mft.lock().unwrap().clone();
@@ -447,7 +774,7 @@ impl Engine {
 
             let desired: Vec<&DriveInfo> = present
                 .iter()
-                .filter(|d| plan(d, &cfg) == Plan::Walk)
+                .filter(|d| plan(d, &cfg, &rules) == Plan::Walk)
                 .collect();
             {
                 let mut w = self.walkers.lock().unwrap();
@@ -485,12 +812,34 @@ impl Engine {
             return;
         };
         'life: while !stop.load(Ordering::Relaxed) {
-            self.set_runtime(letter, "scanning", 0, "");
+            // a drive restored from the saved index keeps its old records visible until the new walk replaces them
+            if self
+                .runtime
+                .lock()
+                .unwrap()
+                .get(&letter)
+                .map_or(true, |r| r.state != "ready")
+            {
+                self.set_runtime(letter, "scanning", 0, "");
+            }
             let (progress, done) = (AtomicU64::new(0), AtomicBool::new(false));
             let scanned = std::thread::scope(|sc| {
                 sc.spawn(|| {
                     while !done.load(Ordering::Relaxed) {
-                        self.set_runtime(letter, "scanning", progress.load(Ordering::Relaxed), "");
+                        let state = self
+                            .runtime
+                            .lock()
+                            .unwrap()
+                            .get(&letter)
+                            .map(|r| r.state.clone());
+                        if state.as_deref() == Some("scanning") {
+                            self.set_runtime(
+                                letter,
+                                "scanning",
+                                progress.load(Ordering::Relaxed),
+                                "",
+                            );
+                        }
                         std::thread::sleep(Duration::from_millis(400));
                     }
                 });
@@ -519,13 +868,18 @@ impl Engine {
                     continue; // retry: the share may come back, the stick may be re-seated
                 }
             };
-            index.replace_volume(letter, records);
+            let rules = self.scoped_rules();
+            let delta = index.replace_volume(letter, records, rules.as_ref());
+            self.scope.lock().unwrap().absorb(delta);
             self.set_runtime(letter, "ready", tree.file_count() as u64 + 1, "");
-            (self.on_change)();
+            self.changed();
             let end = buster_walk::watch(&mut tree, &stop, |changes, count| {
-                index.apply(changes);
+                let changes = self.filter(changes);
+                if !changes.is_empty() {
+                    index.apply(changes);
+                }
                 self.set_runtime(letter, "ready", count as u64 + 1, "");
-                (self.on_change)();
+                self.changed();
             });
             match end {
                 buster_walk::WatchEnd::Stopped => break,
@@ -536,11 +890,12 @@ impl Engine {
                 }
             }
         }
-        index.replace_volume(letter, Vec::new());
+        index.replace_volume(letter, Vec::new(), None);
+        self.scope.lock().unwrap().forget(letter);
         self.runtime.lock().unwrap().remove(&letter);
         self.walkers.lock().unwrap().remove(&letter);
         self.refresh_volumes();
-        (self.on_change)();
+        self.changed();
     }
 }
 
@@ -554,6 +909,8 @@ pub enum SortKey {
     Path,
     Size,
     Modified,
+    /// Best match first: exact name, name start, word start, then anything else; personal folders before system ones.
+    Relevance,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -584,6 +941,46 @@ pub struct Filters {
     /// Modified-time bounds in Unix milliseconds.
     pub after_ms: Option<i64>,
     pub before_ms: Option<i64>,
+    /// Hide files and folders marked hidden or system.
+    pub hide_hidden: bool,
+    /// Created-time bounds in Unix milliseconds.
+    pub created_after_ms: Option<i64>,
+    pub created_before_ms: Option<i64>,
+    /// Raw file attribute bits: all must be set / at least one must be set (0 = no rule) / none may be set.
+    pub attr_all: u32,
+    pub attr_any: u32,
+    pub attr_none: u32,
+}
+
+impl Filters {
+    /// The query for `text` under these filters.
+    pub fn query(&self, text: &str) -> Query {
+        Query::parse(text)
+            .with_kinds(self.kinds)
+            .with_hide_hidden(self.hide_hidden)
+            .with_exts(&self.exts)
+            .with_size_range(self.min_size, self.max_size)
+            .with_modified_range(
+                self.after_ms.map(unix_ms_to_filetime),
+                self.before_ms.map(unix_ms_to_filetime),
+            )
+            .with_created_range(
+                self.created_after_ms.map(unix_ms_to_filetime),
+                self.created_before_ms.map(unix_ms_to_filetime),
+            )
+            .with_attrs(self.attr_all, self.attr_any, self.attr_none)
+    }
+}
+
+/// Folders, kinds and years of everything that matches `text` under `f`.
+pub fn facets_of(gen: &Generation, text: &str, f: &Filters) -> Facets {
+    let ids = gen.search_first(&f.query(text), usize::MAX);
+    gen.facets(&ids, 8)
+}
+
+/// Exact number of files that match `text` under `f`, without keeping the matches.
+pub fn count_matches(gen: &Generation, text: &str, f: &Filters) -> usize {
+    gen.search_count(&f.query(text))
 }
 
 fn unix_ms_to_filetime(ms: i64) -> u64 {
@@ -600,6 +997,8 @@ enum Mode {
     TopK,
     /// Name or path order with text terms: sorted in full.
     FullSort,
+    /// Best match first: every match is ranked, ordered lazily like the size sort.
+    Ranked,
 }
 
 pub struct Session {
@@ -611,8 +1010,10 @@ pub struct Session {
     /// `ids` holds every match.
     complete: bool,
     mode: Mode,
-    /// TopK: the first `sorted_upto` ids are in final order.
+    /// TopK and Ranked: the first `sorted_upto` ids are in final order.
     sorted_upto: usize,
+    /// Ranked: `rank` keys packed with their ids, partly sorted like `ids`.
+    ranked: Vec<u64>,
 }
 
 /// Windows FILETIME to Unix milliseconds (0 stays 0).
@@ -633,17 +1034,11 @@ impl Session {
         desc: bool,
         first_page: usize,
     ) -> Session {
-        let q = Query::parse(query)
-            .with_kinds(f.kinds)
-            .with_exts(&f.exts)
-            .with_size_range(f.min_size, f.max_size)
-            .with_modified_range(
-                f.after_ms.map(unix_ms_to_filetime),
-                f.before_ms.map(unix_ms_to_filetime),
-            );
+        let q = f.query(query);
         let mode = match key {
-            SortKey::None | SortKey::Name if q.is_listing() => Mode::Listing,
+            SortKey::None | SortKey::Name | SortKey::Relevance if q.is_listing() => Mode::Listing,
             SortKey::None => Mode::Scan,
+            SortKey::Relevance => Mode::Ranked,
             SortKey::Size | SortKey::Modified => Mode::TopK,
             SortKey::Name | SortKey::Path => Mode::FullSort,
         };
@@ -656,6 +1051,7 @@ impl Session {
             complete: false,
             mode,
             sorted_upto: 0,
+            ranked: Vec::new(),
         };
         match mode {
             Mode::Scan | Mode::Listing => s.fill(first_page),
@@ -669,12 +1065,29 @@ impl Session {
                 s.complete = s.ids.len() < SORT_CAP;
                 s.sort_all();
             }
+            Mode::Ranked => match s.gen.rank_top(&s.q, first_page.clamp(1, 512)) {
+                // the best matches are already known; ranking all of them waits until someone scrolls past
+                Some(top) if first_page <= 512 => {
+                    s.sorted_upto = top.len();
+                    s.ids = top;
+                }
+                _ => s.rank_all(first_page),
+            },
         }
         s
     }
 
+    /// Ranked mode: find and rank every match (the cheap first page was not enough, or not possible).
+    fn rank_all(&mut self, upto: usize) {
+        self.ids = self.gen.search_first(&self.q, usize::MAX);
+        self.ranked = self.gen.rank(&self.q, &self.ids);
+        self.complete = true;
+        self.sorted_upto = 0;
+        self.ensure_sorted(upto);
+    }
+
     fn fill(&mut self, upto: usize) {
-        if self.complete || self.ids.len() >= upto {
+        if self.mode == Mode::Ranked || self.complete || self.ids.len() >= upto {
             return;
         }
         let want = upto.max(self.ids.len() * 2).max(256);
@@ -703,6 +1116,21 @@ impl Session {
     /// only the newly exposed slice, so "largest 100 of 1.4M files" never sorts the whole list.
     fn ensure_sorted(&mut self, upto: usize) {
         let len = self.ids.len();
+        if self.mode == Mode::Ranked && !self.complete && upto > len {
+            return self.rank_all(upto);
+        }
+        if self.mode == Mode::Ranked && !self.ranked.is_empty() && self.sorted_upto < upto.min(len)
+        {
+            let k = upto.max(self.sorted_upto * 2).max(512).min(len);
+            let rest = &mut self.ranked[self.sorted_upto..];
+            let n = k - self.sorted_upto;
+            if n < rest.len() {
+                rest.select_nth_unstable(n - 1);
+            }
+            rest[..n].sort_unstable();
+            self.sorted_upto = k;
+            self.ids = self.ranked.iter().map(|v| *v as u32).collect();
+        }
         if self.mode != Mode::TopK || self.sorted_upto >= upto.min(len) {
             return;
         }
@@ -806,6 +1234,97 @@ mod tests {
             });
         }
         Index::new(b.finish()).load()
+    }
+
+    #[test]
+    fn best_match_ranks_exact_then_prefix_then_word_start_and_demotes_system_folders() {
+        let mut b = Builder::default();
+        let rec = |b: &mut Builder, id: u64, parent: u64, name: &str, attrs: u32| {
+            b.push(&FileRecord {
+                volume: b'C',
+                file_id: id,
+                parent_id: parent,
+                name,
+                size: 1,
+                // report.pdf is the newest of the exact matches, the others are old (days since 2000 are what counts)
+                mtime: if id == 105 {
+                    (145_731 + 500) * 864_000_000_000
+                } else {
+                    1_000_000
+                },
+                ctime: 0,
+                attrs,
+            })
+        };
+        rec(&mut b, 5, 5, ".", 0x10);
+        rec(&mut b, 10, 5, "Users", 0x10);
+        rec(&mut b, 20, 5, "Windows", 0x10);
+        rec(&mut b, 21, 20, "System32", 0x10);
+        for (id, name) in [
+            (100, "xreport.pdf"),
+            (101, "my_report_final.pdf"),
+            (102, "reporting.txt"),
+            (103, "annual report.docx"),
+            (104, "Report.xlsx"),
+            (105, "report.pdf"),
+        ] {
+            rec(&mut b, id, 10, name, 0);
+        }
+        rec(&mut b, 106, 21, "report.dll", 0);
+        let g = Index::new(b.finish()).load();
+        let order = |q: &str| -> Vec<String> {
+            let mut s = Session::new(
+                g.clone(),
+                q,
+                &Filters::default(),
+                SortKey::Relevance,
+                false,
+                3,
+            );
+            // pages must continue the same order
+            let mut names: Vec<String> = s.rows(0, 3).into_iter().map(|r| r.name).collect();
+            names.extend(s.rows(3, 10).into_iter().map(|r| r.name));
+            assert_eq!(s.known(), (7, true));
+            names
+        };
+        assert_eq!(
+            order("report"),
+            vec![
+                "report.pdf",
+                "Report.xlsx",
+                "report.dll", // exact, but inside Windows: after the exact matches elsewhere
+                "reporting.txt",
+                "annual report.docx",
+                "my_report_final.pdf",
+                "xreport.pdf",
+            ]
+        );
+        // with no text the order is simply by name
+        let mut s = Session::new(
+            g.clone(),
+            "",
+            &Filters::default(),
+            SortKey::Relevance,
+            false,
+            5,
+        );
+        assert_eq!(s.rows(0, 1)[0].name, ".");
+    }
+
+    #[test]
+    fn counts_agree_with_sessions() {
+        let g = index(500);
+        let f = Filters {
+            min_size: Some(500),
+            ..Default::default()
+        };
+        for text in ["", "file1", "file12 dat", "nothing"] {
+            let s = Session::new(g.clone(), text, &f, SortKey::Size, true, 5);
+            let all = s.known().0;
+            assert!(s.known().1);
+            assert_eq!(count_matches(&g, text, &f), all, "query {text:?}");
+        }
+        assert!(count_matches(&g, "file1", &Filters::default()) > count_matches(&g, "file1", &f));
     }
 
     #[test]

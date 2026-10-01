@@ -1,29 +1,36 @@
 'use client';
 import {
   AppWindow, ArrowDown, ArrowUp, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, FolderOpen, LayoutGrid, List,
-  PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files, ChevronDown, Check, ListFilter,
+  PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files, ChevronDown, Check, ListFilter, SlidersHorizontal, Star,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchArgs, type SearchReply, type SortKey, type Status, type VolumeInfo } from '../lib/api';
+import { FILTER_KINDS, tokenFilters } from '../lib/kinds';
+import { describeRules } from '../lib/rules';
+import { applySuggestion, fullQuery, parseTokens, removeToken, splitTokens, suggest } from '../lib/tokens';
 import { formatDate, formatInt, formatSize } from '../lib/format';
 import { ROW_HEIGHT, useSettings } from '../lib/settings';
-import { AboutDialog, FileTypesDialog, SettingsDialog, ShortcutsDialog } from './dialogs';
+import { AboutDialog, FileTypesDialog, SettingsDialog, ShortcutsDialog, type Tab } from './dialogs';
+import { NoResults, type Relax } from './norecovery';
 import { DuplicatesView } from './duplicates';
+import { FacetBar } from './facets';
+import { QueryHints, useFolderNames, type SearchMemory } from './hints';
 import { KineticHeading } from './screens';
+import { SetupWizard } from './setup';
 import { GridView, KindIcon, ListView } from './view';
 
 const FILTERS = [
-  { id: 'folders', label: 'Folders', icon: Folder, kinds: [KIND.folder] },
-  { id: 'photos', label: 'Photos', icon: FileImage, kinds: [KIND.image] },
-  { id: 'videos', label: 'Videos', icon: FileVideo, kinds: [KIND.video] },
-  { id: 'audio', label: 'Audio', icon: FileAudio, kinds: [KIND.audio] },
-  { id: 'pdf', label: 'PDF', icon: FileText, kinds: [KIND.pdf] },
-  { id: 'word', label: 'Word', icon: FileText, kinds: [KIND.word] },
-  { id: 'excel', label: 'Excel', icon: FileSpreadsheet, kinds: [KIND.excel] },
-  { id: 'ppt', label: 'PowerPoint', icon: Presentation, kinds: [KIND.powerpoint] },
-  { id: 'code', label: 'Text & code', icon: FileCode, kinds: [KIND.text] },
-  { id: 'archives', label: 'Archives', icon: FileArchive, kinds: [KIND.archive] },
-  { id: 'apps', label: 'Apps', icon: AppWindow, kinds: [KIND.app] },
+  { id: 'folders', label: 'Folders', icon: Folder, kinds: FILTER_KINDS.folders },
+  { id: 'photos', label: 'Photos', icon: FileImage, kinds: FILTER_KINDS.photos },
+  { id: 'videos', label: 'Videos', icon: FileVideo, kinds: FILTER_KINDS.videos },
+  { id: 'audio', label: 'Audio', icon: FileAudio, kinds: FILTER_KINDS.audio },
+  { id: 'pdf', label: 'PDF', icon: FileText, kinds: FILTER_KINDS.pdf },
+  { id: 'word', label: 'Word', icon: FileText, kinds: FILTER_KINDS.word },
+  { id: 'excel', label: 'Excel', icon: FileSpreadsheet, kinds: FILTER_KINDS.excel },
+  { id: 'ppt', label: 'PowerPoint', icon: Presentation, kinds: FILTER_KINDS.ppt },
+  { id: 'code', label: 'Text & code', icon: FileCode, kinds: FILTER_KINDS.code },
+  { id: 'archives', label: 'Archives', icon: FileArchive, kinds: FILTER_KINDS.archives },
+  { id: 'apps', label: 'Apps', icon: AppWindow, kinds: FILTER_KINDS.apps },
 ] as const;
 
 const MIN_THUMB = 16;
@@ -31,7 +38,7 @@ const MAX_THUMB = 320;
 const LIST_MAX = 40; // at or below this size the view is the details list, above it the thumbnail grid (like Explorer)
 const clamp = (n: number) => Math.max(MIN_THUMB, Math.min(MAX_THUMB, Math.round(n)));
 
-type Dialog = null | 'settings' | 'types' | 'about' | 'shortcuts';
+type Dialog = null | 'settings' | 'types' | 'about' | 'shortcuts' | 'setup';
 
 const SIZES: [string, string][] = [['any', 'Any size'], ['gt1m', 'Over 1 MB'], ['gt10m', 'Over 10 MB'], ['gt100m', 'Over 100 MB'], ['gt1g', 'Over 1 GB'], ['lt100k', 'Under 100 KB']];
 const DATES: [string, string][] = [['any', 'Any date'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['year', 'Last year'], ['old', 'Older than a year']];
@@ -62,6 +69,19 @@ function dateRange(id: string): Pick<SearchArgs, 'afterMs' | 'beforeMs'> {
   }
 }
 
+type Latest = { query: string; sort: SortKey; desc: boolean; mask: number; exts: string[]; sizeF: string; dateF: string; hideHidden: boolean };
+
+/** Everything that decides a search: the text with its typed filters, the dropdowns and the settings. */
+function argsFor(c: Latest): SearchArgs {
+  const p = parseTokens(c.query, !/\s$/.test(c.query));
+  const f = tokenFilters(p, { kinds: c.mask, exts: c.exts, hideHidden: c.hideHidden, ...sizeRange(c.sizeF), ...dateRange(c.dateF) });
+  return { ...f, query: p.text, sort: c.sort, desc: c.desc };
+}
+
+/** A search that restricts nothing lists every file: not worth suggesting. */
+const restrictsNothing = (a: SearchArgs) =>
+  !a.query.trim() && !a.kinds && !a.exts.length && a.minSize === undefined && a.maxSize === undefined && a.afterMs === undefined && a.beforeMs === undefined && a.createdAfterMs === undefined && a.createdBeforeMs === undefined && !a.attrAll && !a.attrAny && !a.attrNone;
+
 export function SearchScreen({ status }: { status: Status }) {
   const { settings, update } = useSettings();
   const [query, setQuery] = useState('');
@@ -78,6 +98,16 @@ export function SearchScreen({ status }: { status: Status }) {
   const [dateF, setDateF] = useState('any');
   const [view, setView] = useState<'files' | 'dups'>('files');
   const [vols, setVols] = useState<VolumeInfo[]>([]);
+  const [focused, setFocused] = useState(false);
+  const [relax, setRelax] = useState<Relax[]>([]);
+  const [facetsOpen, setFacetsOpen] = useState(false);
+  const histIdx = useRef(-1); // Alt+Up/Down walk through the history; -1 = the text being typed
+  const draft = useRef('');
+  const [settingsTab, setSettingsTab] = useState<Tab>('appearance');
+  const folders = useFolderNames();
+  const parsed = useMemo(() => parseTokens(query, !/\s$/.test(query)), [query]);
+  // the whole search as one text: the box plus what the Type, size and date menus say
+  const current = fullQuery(query, filters, settings.customTypes, sizeF, dateF);
   useEffect(() => {
     void api.getVolumes().then(setVols);
     const sub = on.volumes(setVols);
@@ -105,8 +135,9 @@ export function SearchScreen({ status }: { status: Status }) {
   const seqRef = useRef(0);
   const counts = useRef(new Map<number, number>());
   const samples = useRef<number[]>([]);
-  const latest = useRef({ query, sort, desc, mask, exts, sizeF, dateF });
-  latest.current = { query, sort, desc, mask, exts, sizeF, dateF };
+  const hideHidden = !settings.general.showHidden;
+  const latest = useRef<Latest>({ query, sort, desc, mask, exts, sizeF, dateF, hideHidden });
+  latest.current = { query, sort, desc, mask, exts, sizeF, dateF, hideHidden };
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const scrollFn = useRef<(i: number) => void>(() => {});
@@ -142,15 +173,18 @@ export function SearchScreen({ status }: { status: Status }) {
 
   const rerun = useCallback(
     (over: Partial<{ query: string; sort: SortKey; desc: boolean; mask: number; exts: string[]; sizeF: string; dateF: string }> = {}, live = false) => {
-      const c = { ...latest.current, ...over };
-      const args: SearchArgs = { query: c.query, kinds: c.mask, exts: c.exts, sort: c.sort, desc: c.desc, ...sizeRange(c.sizeF), ...dateRange(c.dateF) };
-      return run(args, performance.now(), live);
+      return run(argsFor({ ...latest.current, ...over }), performance.now(), live);
     },
     [run],
   );
 
   // push channels: exact totals, journal changes, native menu
   const menuHandler = useRef<(id: string) => void>(() => {});
+  const queryHandler = useRef<(q: string) => void>(() => {});
+  const onQueryRef = useRef<(q: string) => void>(() => {});
+  const changeFiltersRef = useRef<(f: string[]) => void>(() => {});
+  const changeSizeRef = useRef<(id: string) => void>(() => {});
+  const changeDateRef = useRef<(id: string) => void>(() => {});
   useEffect(() => {
     const subs = [
       on.count(({ seq, total }) => {
@@ -161,12 +195,19 @@ export function SearchScreen({ status }: { status: Status }) {
       }),
       on.indexChanged(() => void rerun({}, true)),
       on.menu((id) => menuHandler.current(id)),
+      on.runQuery((q) => queryHandler.current(q)),
     ];
     // On start, list everything (name order) instead of an empty box. Listeners are registered first so the
     // exact total of this first search is not missed.
     void Promise.all(subs).then(() => void rerun());
     return () => subs.forEach((p) => p.then((u) => u()));
   }, [rerun]);
+
+  const firstHidden = useRef(true);
+  useEffect(() => {
+    if (firstHidden.current) firstHidden.current = false;
+    else void rerun({}, true);
+  }, [hideHidden, rerun]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -217,6 +258,41 @@ export function SearchScreen({ status }: { status: Status }) {
   }, [zoom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const count = reply ? Math.max(reply.known, total ?? 0) : 0;
+  const skipped = useMemo(() => describeRules(settings, vols), [settings, vols]);
+  useEffect(() => {
+    if (!reply || count === 0 || !current) return;
+    const id = setTimeout(() => remember(current), 2500); // a search that stayed on screen counts as one the user ran
+    return () => clearTimeout(id);
+  }, [reply?.seq, current]); // eslint-disable-line react-hooks/exhaustive-deps
+  const nothing = !!reply && count === 0 && (reply.complete || total !== null);
+
+  // When a search finds nothing, count what a few relaxed versions of it would find (no search state is touched).
+  useEffect(() => {
+    if (!nothing) return setRelax([]);
+    const c = latest.current;
+    const chipAt = new Set(parseTokens(c.query, false).chips.map((x) => x.index));
+    const bad = new Set(parseTokens(c.query, false).bad.map((x) => x.index));
+    const items: { label: string; c: Latest; apply: () => void }[] = [];
+    splitTokens(c.query).forEach((raw, i) => {
+      const q2 = removeToken(c.query, i);
+      const word = !chipAt.has(i) && !bad.has(i);
+      items.push({ label: word ? `without “${raw.replace(/"/g, '')}”` : `without ${raw}`, c: { ...c, query: q2 }, apply: () => onQueryRef.current(q2) });
+    });
+    if (c.mask || c.exts.length) items.push({ label: 'without the Type filter', c: { ...c, mask: 0, exts: [] }, apply: () => changeFiltersRef.current([]) });
+    if (c.sizeF !== 'any') items.push({ label: 'with any size', c: { ...c, sizeF: 'any' }, apply: () => changeSizeRef.current('any') });
+    if (c.dateF !== 'any') items.push({ label: 'with any date', c: { ...c, dateF: 'any' }, apply: () => changeDateRef.current('any') });
+    if (c.hideHidden) items.push({ label: 'including hidden and system files', c: { ...c, hideHidden: false }, apply: () => update({ general: { ...settings.general, showHidden: true } }) });
+    const asked = items.map((it) => ({ it, a: argsFor(it.c) })).filter(({ a }) => !restrictsNothing(a));
+    if (!asked.length) return setRelax([]);
+    let alive = true;
+    api
+      .probe(asked.map(({ a }) => ({ query: a.query, filters: a })))
+      .then((n) => alive && setRelax(asked.map(({ it }, k) => ({ label: it.label, count: n[k], apply: it.apply })).filter((r) => r.count > 0).sort((x, y) => y.count - x.count).slice(0, 5)))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [nothing, reply?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const ensure = useCallback((start: number, end: number) => {
     const seq = seqRef.current;
@@ -237,10 +313,14 @@ export function SearchScreen({ status }: { status: Status }) {
   }, []);
 
   const rowAt = (i: number): Row | undefined => pages.current.get(Math.floor(i / PAGE))?.[i % PAGE];
-  const act = (fn: 'open' | 'reveal', i: number) => api[fn](seqRef.current, i).catch(() => {});
+  const remember = (text = current) => {
+    if (!settings.general.rememberSearches || text.length < 2 || settings.history[0] === text) return;
+    update((s) => ({ history: [text, ...s.history.filter((h) => h !== text)].slice(0, 30) }));
+  };
+  const act = (fn: 'open' | 'reveal', i: number) => (remember(), api[fn](seqRef.current, i).catch(() => {}));
   const copy = (i: number) => {
     const r = rowAt(i);
-    if (r) navigator.clipboard?.writeText(r.path).catch(() => {});
+    if (r) (remember(), navigator.clipboard?.writeText(r.path).catch(() => {}));
   };
 
   const onQuery = (q: string) => {
@@ -248,6 +328,11 @@ export function SearchScreen({ status }: { status: Status }) {
     setQuery(q);
     void rerun({ query: q });
   };
+  queryHandler.current = (q) => {
+    onQuery(q);
+    inputRef.current?.focus();
+  };
+  onQueryRef.current = onQuery;
   const changeFilters = (f: string[]) => {
     setFilters(f);
     const m = FILTERS.filter((x) => f.includes(x.id)).reduce((mm, x) => x.kinds.reduce((a, k) => a | (1 << k), mm), 0);
@@ -258,6 +343,42 @@ export function SearchScreen({ status }: { status: Status }) {
     }
     void rerun({ mask: m, exts: [...e] });
   };
+  changeFiltersRef.current = changeFilters;
+  /** Run a whole saved or remembered search: the box shows all of it, the menus start over. */
+  const applyFull = (q: string) => {
+    setFilters([]);
+    setSizeF('any');
+    setDateF('any');
+    setView('files');
+    setQuery(q);
+    void rerun({ query: q, mask: 0, exts: [], sizeF: 'any', dateF: 'any' });
+    inputRef.current?.focus();
+  };
+  const isSaved = settings.saved.some((s) => s.query === current);
+  const toggleSaved = () => update((s) => ({ saved: isSaved ? s.saved.filter((x) => x.query !== current) : [{ name: current.slice(0, 60), query: current }, ...s.saved].slice(0, 50) }));
+  const memory: SearchMemory = {
+    recent: settings.history,
+    saved: settings.saved,
+    onPick: applyFull,
+    onForget: (q) => update((s) => ({ history: s.history.filter((h) => h !== q) })),
+    onUnsave: (q) => update((s) => ({ saved: s.saved.filter((x) => x.query !== q) })),
+    onClear: () => update({ history: [] }),
+  };
+  const cycleHistory = (dir: 1 | -1) => {
+    const h = settings.history;
+    const next = Math.max(-1, Math.min(h.length - 1, histIdx.current + dir));
+    if (next === histIdx.current) return;
+    if (histIdx.current === -1) draft.current = query;
+    histIdx.current = next;
+    const q = next === -1 ? draft.current : h[next];
+    setQuery(q);
+    void rerun({ query: q, ...(next === -1 ? {} : { mask: 0, exts: [], sizeF: 'any', dateF: 'any' }) });
+  };
+  /** Add a filter chosen in the narrowing bar to the search. */
+  const addToken = (t: string) => {
+    const q = query.trim();
+    if (!splitTokens(q).includes(t)) onQuery(q ? `${q} ${t}` : t);
+  };
   const toggleFilter = (id: string) => changeFilters(filters.includes(id) ? filters.filter((x) => x !== id) : [...filters, id]);
   const changeSize = (id: string) => {
     setSizeF(id);
@@ -267,6 +388,8 @@ export function SearchScreen({ status }: { status: Status }) {
     setDateF(id);
     void rerun({ dateF: id });
   };
+  changeSizeRef.current = changeSize;
+  changeDateRef.current = changeDate;
   const setSort = (s: SortKey, d: boolean) => {
     update({ sort: { key: s, desc: d } });
     void rerun({ sort: s, desc: d });
@@ -274,6 +397,11 @@ export function SearchScreen({ status }: { status: Status }) {
   const cycleSort = (k: Exclude<SortKey, 'none'>) => (sort !== k ? setSort(k, false) : !desc ? setSort(k, true) : setSort('none', false));
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return; // an input method is still composing: Enter confirms its text
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      return cycleHistory(e.key === 'ArrowUp' ? 1 : -1);
+    }
     const step = grid ? colsRef.current : 1;
     const move = (d: number) => {
       e.preventDefault();
@@ -286,7 +414,10 @@ export function SearchScreen({ status }: { status: Status }) {
     else if (grid && e.key === 'ArrowRight' && (e.altKey || (sel >= 0 && query === ''))) move(1);
     else if (grid && e.key === 'ArrowLeft' && (e.altKey || (sel >= 0 && query === ''))) move(-1);
     else if (e.key === 'Enter' && count > 0) act(e.ctrlKey ? 'reveal' : 'open', sel < 0 ? 0 : sel);
-    else if (e.key === 'Escape') onQuery('');
+    else if (e.key === 'Tab') {
+      const s = suggest(query, folders)[0];
+      if (s) (e.preventDefault(), onQuery(applySuggestion(query, s)));
+    } else if (e.key === 'Escape') onQuery('');
   };
 
   // native menu bar items that the UI owns
@@ -314,6 +445,7 @@ export function SearchScreen({ status }: { status: Status }) {
         return void rerun({ sort: 'size', desc: true });
       case 'file_types': return setDialog('types');
       case 'settings': return setDialog('settings');
+      case 'setup': return setDialog('setup');
       case 'shortcuts': return setDialog('shortcuts');
       case 'about': return setDialog('about');
     }
@@ -357,18 +489,38 @@ export function SearchScreen({ status }: { status: Status }) {
           <img src="/buster-mark.svg" alt="" />
           Buster
         </div>
-        <div className="searchbox">
-          <Search size={18} />
-          <input
-            ref={inputRef}
-            value={query}
-            placeholder="Search files and folders"
-            spellCheck={false}
-            autoComplete="off"
-            onChange={(e) => onQuery(e.target.value)}
-            onKeyDown={onKey}
-            aria-label="Search files"
-          />
+        <div className="searchwrap">
+          <div className="searchbox">
+            <Search size={18} />
+            <input
+              ref={inputRef}
+              value={query}
+              placeholder="Search files and folders"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => ((histIdx.current = -1), onQuery(e.target.value))}
+              onKeyDown={onKey}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              aria-label="Search files"
+            />
+            {current && (
+              <button
+                className={'iconbtn star' + (isSaved ? ' on' : '')}
+                title={isSaved ? 'Remove this saved search' : 'Save this search'}
+                aria-label={isSaved ? 'Remove saved search' : 'Save search'}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={toggleSaved}
+              >
+                <Star size={16} />
+              </button>
+            )}
+          </div>
+          {focused && (
+            <div className="hintpop">
+              <QueryHints query={query} folders={folders} onChange={onQuery} examples memory={memory} />
+            </div>
+          )}
         </div>
         <button className={'iconbtn' + (view === 'dups' ? ' on' : '')} title="Find duplicates (Ctrl+D)" aria-label="Find duplicates" onClick={() => setView('dups')}>
           <Files size={18} />
@@ -400,6 +552,18 @@ export function SearchScreen({ status }: { status: Status }) {
               <X size={12} />
             </button>
           ))}
+          {parsed.chips.map((c) => (
+            <button key={`t${c.index}`} className="tag" onClick={() => onQuery(removeToken(query, c.index))} title={`${c.title}. Click to remove.`}>
+              {c.raw}
+              <X size={12} />
+            </button>
+          ))}
+          {parsed.bad.map((c) => (
+            <button key={`b${c.index}`} className="tag bad" onClick={() => onQuery(removeToken(query, c.index))} title={`${c.why}. Click to remove.`}>
+              {c.raw}
+              <X size={12} />
+            </button>
+          ))}
         </div>
         <div className="controls">
           <select className="select" value={sizeF} onChange={(e) => changeSize(e.target.value)} aria-label="Filter by size">
@@ -422,9 +586,13 @@ export function SearchScreen({ status }: { status: Status }) {
             <option value="path">Sort: Path</option>
             <option value="size">Sort: Size</option>
             <option value="modified">Sort: Modified</option>
+            <option value="relevance">Sort: Best match</option>
           </select>
-          <button className="iconbtn" title={desc ? 'Descending' : 'Ascending'} onClick={() => setSort(sort, !desc)} disabled={sort === 'none'}>
+          <button className="iconbtn" title={desc ? 'Descending' : 'Ascending'} onClick={() => setSort(sort, !desc)} disabled={sort === 'none' || sort === 'relevance'}>
             {desc ? <ArrowDown size={16} /> : <ArrowUp size={16} />}
+          </button>
+          <button className={'iconbtn' + (facetsOpen ? ' on' : '')} title="Narrow by folder, type and year" aria-label="Narrow" onClick={() => setFacetsOpen((o) => !o)}>
+            <SlidersHorizontal size={16} />
           </button>
           <span className="sep" />
           <button className={'iconbtn' + (!grid ? ' on' : '')} title="Details" onClick={() => zoom(() => 20)}>
@@ -451,6 +619,7 @@ export function SearchScreen({ status }: { status: Status }) {
 
       <div className="main">
         {busy && <div className="banner">Re-indexing your drives. Results may be briefly out of date.</div>}
+        {facetsOpen && <FacetBar args={argsFor(latest.current)} seq={reply?.seq ?? 0} onAdd={addToken} />}
         <div className="body">
           <div className="panel" ref={panelRef} style={{ ['--cols' as string]: colTemplate }}>
             {!reply ? (
@@ -461,12 +630,13 @@ export function SearchScreen({ status }: { status: Status }) {
                 </div>
               </div>
             ) : count === 0 ? (
-              <div className="empty">
-                <div>
-                  <h2>No results</h2>
-                  <p>{query ? `Nothing matches “${query}”${filters.length ? ' with these filters' : ''}.` : 'No files of this type.'}</p>
-                </div>
-              </div>
+              <NoResults
+                query={query}
+                filtered={filters.length > 0 || sizeF !== 'any' || dateF !== 'any' || parsed.chips.length > 0}
+                relax={relax}
+                skipped={skipped}
+                onRules={() => (setSettingsTab('indexing'), setDialog('settings'))}
+              />
             ) : grid ? (
               <GridView key="grid" {...viewProps} thumb={thumb} />
             ) : (
@@ -512,6 +682,14 @@ export function SearchScreen({ status }: { status: Status }) {
         <span>
           <span className={'dot' + (busy ? ' busy' : '')} />
           {busy ? 'Re-indexing…' : summary}
+          {!busy && skipped.length > 0 && (
+            <>
+              {' · '}
+              <button className="link" onClick={() => (setSettingsTab('indexing'), setDialog('settings'))} title={`Left out of the index: ${skipped.join(', ')}. Click to change.`}>
+                leaving out {skipped.length === 1 ? skipped[0] : `${skipped.length} things`}
+              </button>
+            </>
+          )}
         </span>
         {reply && (
           <span>
@@ -526,7 +704,20 @@ export function SearchScreen({ status }: { status: Status }) {
         )}
       </div>
 
-      {dialog === 'settings' && <SettingsDialog onClose={() => setDialog(null)} onTypes={() => setDialog('types')} />}
+      {dialog === 'settings' && <SettingsDialog initial={settingsTab} onClose={() => (setDialog(null), setSettingsTab('appearance'))} onTypes={() => setDialog('types')} onSetup={() => setDialog('setup')} />}
+      {dialog === 'setup' && (
+        <div className="scrim">
+          <SetupWizard
+            first={false}
+            initial={settings}
+            onCancel={() => setDialog(null)}
+            onFinish={async (s) => {
+              update({ ...s, setupDone: true });
+              setDialog(null);
+            }}
+          />
+        </div>
+      )}
       {dialog === 'types' && (
         <FileTypesDialog
           onClose={() => setDialog(null)}

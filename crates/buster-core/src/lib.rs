@@ -5,8 +5,8 @@ pub mod kind;
 mod snapshot;
 
 pub use index::{
-    ext_of, Change, DupFile, DupGroup, DupOpts, DupResult, ExtStat, Generation, Index, OwnedRecord,
-    Query,
+    ext_of, scope_key, Change, DupFile, DupGroup, DupOpts, DupResult, ExtStat, Facets, Generation,
+    Index, OwnedRecord, Query, ScopeDelta, ScopeRules, ScopeState,
 };
 pub use snapshot::{Builder, Snapshot, NO_PARENT};
 

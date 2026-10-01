@@ -28,7 +28,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
@@ -38,6 +38,10 @@ jobs:
 
       - name: UI typecheck
         run: npm run typecheck
+        working-directory: ui
+
+      - name: UI tests (filter syntax)
+        run: npm test
         working-directory: ui
 
       - name: UI build (the Tauri crate embeds ui/out)

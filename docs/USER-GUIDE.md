@@ -5,27 +5,51 @@ Buster finds files and folders on your computer instantly and helps you clean up
 ## Contents
 
 1. [Getting started](#getting-started)
-2. [The main window](#the-main-window)
-3. [Searching](#searching)
-4. [Filtering by type, size and date](#filtering-by-type-size-and-date)
-5. [Views, thumbnails and the preview pane](#views-thumbnails-and-the-preview-pane)
-6. [Working with results](#working-with-results)
-7. [File types](#file-types)
-8. [Finding duplicates](#finding-duplicates)
-9. [Largest files](#largest-files)
-10. [Drives](#drives)
-11. [Settings](#settings)
-12. [Menus and shortcuts](#menus-and-shortcuts)
-13. [Troubleshooting and FAQ](#troubleshooting-and-faq)
-14. [Uninstalling](#uninstalling)
+2. [First-run setup](#first-run-setup)
+3. [The main window](#the-main-window)
+4. [Searching](#searching)
+5. [Typing filters](#typing-filters)
+6. [Narrowing a search](#narrowing-a-search)
+7. [Saved and recent searches](#saved-and-recent-searches)
+8. [When nothing matches](#when-nothing-matches)
+9. [Filtering by type, size and date](#filtering-by-type-size-and-date)
+10. [Views, thumbnails and the preview pane](#views-thumbnails-and-the-preview-pane)
+11. [Working with results](#working-with-results)
+12. [The quick search bar](#the-quick-search-bar)
+13. [File types](#file-types)
+14. [Finding duplicates](#finding-duplicates)
+15. [Largest files](#largest-files)
+16. [Choosing what to index](#choosing-what-to-index)
+17. [Drives](#drives)
+18. [Starting with Windows, the tray and the shortcut](#starting-with-windows-the-tray-and-the-shortcut)
+19. [Settings](#settings)
+20. [Menus and shortcuts](#menus-and-shortcuts)
+21. [Troubleshooting and FAQ](#troubleshooting-and-faq)
+22. [Uninstalling](#uninstalling)
 
 ## Getting started
 
 1. Install Buster from the [latest release](https://github.com/KaZuN00B/Buster/releases/latest) (or run the portable `Buster-portable-x64.exe`). The files are not code-signed yet, so Windows SmartScreen shows a warning: choose **More info**, then **Run anyway**. Compare the download with `SHA256SUMS.txt` from the release page if you want to be sure it is intact.
 2. Start Buster. Reading the NTFS master file table needs administrator rights. If Buster was started normally you see a screen with a **Restart as administrator** button; accept the Windows prompt.
-3. The first start shows **Building your index** with a progress bar. On a typical SSD this takes a few seconds per million files. When it finishes Buster lists every file and folder on your drives, in name order.
+3. The first time, a [setup wizard](#first-run-setup) asks what to index and how Buster should look and behave. You can skip it to index everything.
+4. Buster then shows **Building your index** with a progress bar. On a typical SSD this takes a few seconds per million files. When it finishes Buster lists every file and folder you chose to index, in name order.
 
-Buster does this again on every start (about 4 to 6 seconds for 1.4 million files). Afterwards it keeps itself current: new, renamed and deleted files appear within a fraction of a second, with no need to refresh.
+This happens **once**. Buster saves its index when it closes, so the next start shows your files in about a tenth of a second and catches up on whatever changed while it was closed. While it runs it keeps itself current: new, renamed and deleted files appear within a fraction of a second, with no need to refresh.
+
+## First-run setup
+
+The first time Buster starts it shows a short wizard. Nothing is scanned until you finish it, so your choices apply from the start. **Skip setup and index everything** on the first page uses the defaults.
+
+| Step | What you choose |
+|---|---|
+| Welcome | What the wizard does. |
+| What to index | Everything, or only the folders you choose; folders to skip; skip lists. See [Choosing what to index](#choosing-what-to-index). |
+| Drives | Which drives are included, and whether removable and network drives count. |
+| Look and feel | Theme, accent color, row density, default view (details or thumbnails), preview pane. The window changes as you choose. |
+| Behavior | Start with Windows, start in the tray, keep running in the tray when you close the window, a global shortcut, hidden and system files. |
+| Review | A summary with a **Change** link for each part, then **Start indexing**. |
+
+Nothing is saved until the last step. Run the wizard again any time from **Tools → Setup wizard** (or **Settings → Data**); it starts with your current choices and **Esc** closes it without changing anything.
 
 ## The main window
 
@@ -43,8 +67,46 @@ Buster does this again on every start (about 4 to 6 seconds for 1.4 million file
 - Type part of a name. Matching ignores upper and lower case and finds the text anywhere in the name.
 - **Several words** must all be in the name: `report 2025 pdf`.
 - **A word with a backslash** is matched against the whole path: `users\ .png` finds PNG files somewhere under a `users` folder; `projects\buster\ readme` finds files named readme inside `projects\buster`.
+- **Quotes** keep a phrase together: `"annual report"` finds that exact text (with the space) in a name.
 - An empty search shows everything.
 - **Esc** clears the search and returns to the full list.
+
+## Typing filters
+
+Next to plain words the search box understands filters written as `key:value`. Each one turns into a chip under the box (click it to remove it) and works together with the Type, size and date menus. Everything you type must hold at once.
+
+| Type this | It means |
+|---|---|
+| `kind:pdf` | Only PDFs. Also `photos`, `videos`, `audio`, `word`, `excel`, `ppt`, `code`, `archives`, `apps` and `folders`. Join several with commas: `kind:pdf,word`. |
+| `ext:epub,mobi` | Only these extensions. |
+| `size:>10mb` | Larger than 10 MB. Also `<100kb`, `>=1gb`, `1mb..5mb` and `empty`. |
+| `modified:7d` | Changed in the last 7 days. Also `today`, `yesterday`, `thisweek`, `lastmonth`, `thisyear`, `2h`, `3w`, `6m`, `1y`. Dates work too: `2025`, `2025-03`, `2025-03-14`, `2025-01..2025-03`, `>2025-06` (after) and `<2025-06` (before). For ages, `>1y` means older than a year. Short form `dm:`. |
+| `created:2025` | The same for the creation date. Short form `dc:`. |
+| `in:downloads` | Inside a folder with this name, anywhere on the drive. `in:"my docs"` and `in:D:\Work` work too. |
+| `is:hidden` | Files with an attribute: `hidden`, `system`, `readonly`, `compressed`, `encrypted`, `link`, `cloud` (only in the cloud, for example OneDrive files that are not downloaded), `local`, `folder` or `file`. A `!` in front reverses it: `!is:hidden`. |
+
+While you type, Buster offers completions under the box and **Tab** takes the first one. With an empty box it shows a few filters to try. A filter it cannot read appears as a dashed chip that says why. Example: `invoice kind:pdf modified:thisyear in:documents`.
+
+## Narrowing a search
+
+You remember roughly where a file was, or what kind it was, but not its name. Press the **Narrow** button in the toolbar (the sliders icon) and Buster shows where the current results are:
+
+- **Folders** that hold the most of them, with the number of matches in each,
+- the **Types** of the matches (PDF, Photos, Word ...),
+- the **years** the files last changed.
+
+Click one and it is added to the search box as a filter (`in:"C:\Users\me\Documents\Taxes"`, `kind:pdf`, `modified:2023`), so the results narrow and you can see, and remove, what you chose. The numbers follow the search as you type.
+
+## Saved and recent searches
+
+- With an empty search box, click into it: Buster lists your **saved** searches (starred) and your **recent** ones above the filter examples. Click one to run all of it. The little x next to a recent search forgets it; **Clear** forgets them all.
+- The **star** at the right end of the search box saves the current search (the words, the Type, size and date menus, everything) so you can run it again from the list. Click the star again to remove it.
+- **Alt + Up** and **Alt + Down** walk through your recent searches without opening the list (the quick bar does the same).
+- A search counts as "recent" when its results stay on screen for a moment, or when you open or copy something from it. Searches are kept on this PC in `settings.json`. Turn **Settings → General → Remember my searches** off to keep none (the list is erased); saved searches stay until you remove them.
+
+## When nothing matches
+
+When a search finds nothing Buster does not leave you with an empty list. It counts what a few relaxed versions of the search would find and offers them as buttons: "without “final”: 14", "without size:>1mb: 31", "including hidden and system files: 2". It also lists what you told Buster to leave out of the index (folders you excluded, AppData, drives that are off), with a link to change it. The status bar shows the same: **leaving out ...** next to the file count opens the indexing settings.
 
 ## Filtering by type, size and date
 
@@ -53,7 +115,7 @@ All filters combine with each other and with your search text.
 - **Type** dropdown: tick any of Folders, Photos, Videos, Audio, PDF, Word, Excel, PowerPoint, Text and code, Archives, Apps, and your own types. Selected filters appear as tags beside the button; click a tag to remove it. **All files** or **Clear** resets the type filter. **Browse all file types…** opens the [file type catalog](#file-types).
 - **Size**: any size, over 1 MB, 10 MB, 100 MB or 1 GB, or under 100 KB. Folders are never matched by a size filter.
 - **Date** (last modified): any date, today, last 7 days, last 30 days, last year, or older than a year.
-- **Sort**: Default (name order for the full list, index order for text searches), Name, Path, Size or Modified, ascending or descending. Clicking a column header in the details list does the same. Sorting by size or date covers the whole index, so "Size, descending" really shows your largest files first.
+- **Sort**: Default (name order for the full list, index order for text searches), Name, Path, Size or Modified, ascending or descending, or **Best match**: names equal to your words first, then names that start with them, then words that start with them, then everything else; inside each group files outside Windows, Program Files, AppData and similar folders come first, then shorter names, then newer files. Clicking a column header in the details list does the same. Sorting by size or date covers the whole index, so "Size, descending" really shows your largest files first.
 
 ## Views, thumbnails and the preview pane
 
@@ -72,6 +134,24 @@ All filters combine with each other and with your search text.
 | Copy path | Ctrl + Shift + C, or the copy button on the row |
 
 Buster never changes files from the results list. The only feature that removes files is the duplicate finder, described below.
+
+## The quick search bar
+
+The quick search bar is a small box that opens above whatever you are doing, so you can find a file without switching windows. Set a shortcut in **Settings → General** (or in the setup wizard) and Buster opens the bar when you press it. Press the shortcut again, press **Esc**, or click anywhere else to close it. It can also be started from the tray menu, from **Tools → Quick search bar**, or from the command line with `Buster.exe --quick` and `Buster.exe --query "kind:pdf invoice"`.
+
+The bar shows the best matches first (the same order as **Sort: Best match**), at most eight rows, and understands the same [typed filters](#typing-filters).
+
+| Key | What it does |
+|---|---|
+| ↑ / ↓ | Move the selection |
+| Enter | Open the selected file or folder |
+| Ctrl + Enter | Show it in Explorer |
+| Shift + Enter | Copy its full path and close the bar |
+| Alt + Enter | Continue in the main window with the same search |
+| Tab | Complete the filter being typed |
+| Esc | Close the bar |
+
+The bar remembers your last search and selects it, so typing starts a new one. It opens on the screen where the mouse is. After ten minutes without use Buster closes its window to give back about 100 MB of memory; opening it again takes a fraction of a second. **Settings → General → Shortcut opens** can send the shortcut to the main window instead.
 
 ## File types
 
@@ -102,6 +182,17 @@ Open **Tools → Find duplicates** (Ctrl + D) or use the header button.
 
 **Tools → Largest files** sorts the whole index by size, biggest first. Combine it with the Type filter (for example Videos) or a folder in the search box (`downloads\`) to see what is taking space in a particular place.
 
+## Choosing what to index
+
+Open **Settings → Indexing** (or the wizard's second step).
+
+- **Everything (recommended)** indexes every file and folder on the drives you included.
+- **Only the folders I choose** indexes just those folders. Use **Add folder…** to pick one with the Windows folder dialog, or the one-click buttons for Documents, Desktop, Downloads, Pictures, Music and Videos. A drive with none of your folders is skipped. Files outside the chosen folders do not appear in any search, the duplicate finder or the file type list.
+- **Skip these** leaves out whole kinds of folders wherever they are: *Windows and program files* (the Windows, Program Files and ProgramData folders at the top of a drive), *App data* (every AppData folder), and *Developer folders* (`node_modules`, `.git`, `__pycache__`, `.cache`). These shrink the index and keep search results free of clutter.
+- **Never index these folders** lists folders to leave out, including everything inside them. It works in both modes, so you can index `D:\Work` but leave out `D:\Work\Archive`.
+
+The rules apply to the first scan and also to changes made later, so a file created in a skipped folder never appears. In Settings the rules are applied with **Apply and re-index**; Buster then rebuilds the index in the background (a few seconds on a fast SSD) and saves it. If you choose "only my folders" you must add at least one folder.
+
 ## Drives
 
 - **Fixed NTFS drives** are read from the file table, which is why indexing is so fast.
@@ -109,19 +200,32 @@ Open **Tools → Find duplicates** (Ctrl + D) or use the header button.
 - **Plug and unplug:** a drive you plug in is indexed within a few seconds; a drive you remove disappears from the results just as quickly.
 - **Network drives** (mapped drives such as `Z:`) are **off by default** because indexing over a network can be slow. Turn them on in **Settings → Drives**. If the connection drops, the drive's files are removed from the index and come back when it reconnects.
 
-**Settings → Drives** shows every drive with its state and file count. Untick a drive to leave it out of the index.
+**Settings → Drives** shows every drive with its state and file count. Untick a drive to leave it out of the index. A removable or network drive stays unticked and greyed out while its switch below the list is off.
+
+## Starting with Windows, the tray and the shortcut
+
+These options are in **Settings → General** and in the last wizard steps.
+
+- **Start with Windows** opens Buster when you sign in, so the saved index is already up to date. Buster needs administrator rights to read the file table, so it uses a Windows scheduled task that runs with those rights; that is why there is no prompt at sign-in. The task is created when you switch the option on and removed when you switch it off or uninstall Buster. Turning it on needs Buster to be running as administrator.
+- **Start in the tray** keeps the window hidden when Buster starts with Windows. Click the tray icon (or use the shortcut) to open it.
+- **Keep running when I close the window** hides Buster in the tray instead of exiting, so reopening is instant and the index stays live. Use **Quit Buster** in the tray menu (or File → Exit) to exit.
+- **Shortcut to open Buster** is a global shortcut that works from any program. By default it opens the [quick search bar](#the-quick-search-bar); **Shortcut opens** can choose the main window instead. The choices are: Ctrl + Alt + Space, Ctrl + Shift + Space, Ctrl + Alt + F, Ctrl + Shift + F or Win + Shift + F. If another program already uses the shortcut Buster says so and keeps the previous one.
+- **One copy at a time.** Starting Buster again, from the Start menu or by double-clicking the program, brings the running copy to the front instead of opening a second one.
+- **Show hidden and system files** is on by default. Switch it off to leave files and folders that Windows marks hidden or system out of the results.
 
 ## Settings
 
-Open **Tools → Settings** (Ctrl + ,). Changes apply immediately.
+Open **Tools → Settings** (Ctrl + ,). Changes apply immediately, except the folder rules in Indexing, which apply when you press **Apply and re-index** because they rebuild the index.
 
 | Tab | What you can change |
 |---|---|
 | Appearance | Theme (system, light, dark), accent color, row density |
 | View | Default view and thumbnail size, preview pane, visible columns, default sort |
 | File types | Hide built-in filters; create, edit and delete your own types |
+| Indexing | Everything or chosen folders, skip lists, folders to leave out (applied with **Apply and re-index**) |
 | Drives | Which drives are indexed; removable and network drives |
-| Data | Where the settings file is, open its folder, re-index now, reset to defaults |
+| General | Start with Windows, start in the tray, keep running in the tray, global shortcut, hidden files |
+| Data | Settings file and saved index locations, run the setup wizard, re-index now, reset to defaults |
 
 Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep them next to the program instead (for a USB stick install), create an empty file named `portable.flag` next to `Buster.exe`. You can edit or back up the file; invalid values are replaced by defaults when it is read, and a corrupt file is kept as `settings.json.bad`.
 
@@ -132,7 +236,7 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 | File | Open, Show in Explorer, Copy path, Re-index now, Open settings folder, Exit |
 | Edit | Find, Clear search, Cut, Copy, Paste, Select all |
 | View | Details list, Thumbnails, Preview pane, thumbnail size, Theme, Full screen |
-| Tools | Find duplicates, Largest files, File types, Settings |
+| Tools | Find duplicates, Largest files, File types, Settings, Setup wizard, Quick search bar |
 | Help | Documentation, Report an issue, Check for updates (opens the releases page), Keyboard shortcuts, About |
 
 | Shortcut | Action |
@@ -146,13 +250,15 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 | Ctrl + D | Find duplicates |
 | Ctrl + T | File types |
 | Ctrl + , | Settings |
+| Tab | Complete the filter being typed in the search box |
+| Alt + Up / Alt + Down | Walk through recent searches (search box and quick bar) |
 | Ctrl + Shift + R | Re-index now |
 
 ## Troubleshooting and FAQ
 
 **Windows SmartScreen blocks the installer.** The release is not code-signed yet. Choose *More info*, then *Run anyway*, and compare the file with `SHA256SUMS.txt` on the release page.
 
-**Buster asks for administrator rights every time.** Reading the file table needs them. A background service that removes the prompt is planned (see the [roadmap](ROADMAP.md)).
+**Buster asks for administrator rights every time.** Reading the file table needs them. Switch on **Settings → General → Start with Windows** to start it at sign-in without a prompt. A background service that removes the prompt completely is planned (see the [roadmap](ROADMAP.md)).
 
 **A file or drive is missing.** Open Settings → Drives and check the drive is ticked and, for USB or network drives, that removable or network drives are on. Then try File → Re-index now.
 
@@ -160,9 +266,19 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 
 **Thumbnails are icons instead of previews.** Previews come from Windows' own thumbnail handlers. Photos and videos work out of the box; PDFs need a PDF app that provides a thumbnail handler (Edge-only systems may show icons); Office files need Office, and only show a preview if the document stored one.
 
-**The first start is slow.** Buster builds its index on every start, about 4 to 6 seconds per 1.4 million files on a fast SSD, longer on a hard disk. A saved index is on the roadmap.
+**Buster scanned again after I updated it, or after I changed the folder rules.** The saved index is only reused by the same Buster version and the same folder rules. After an update, or after you change the rules, Buster builds it once more (about 4 to 6 seconds per 1.4 million files on a fast SSD, longer on a hard disk) and saves it again. If the Windows change journal was reset while Buster was closed, or a disk was replaced, that drive is read again too.
+
+**Can I make Buster forget its saved index?** Close Buster and delete `index.bin` (its location is shown in Settings → Data). The next start scans once and saves a new one. File → Re-index now does the same without closing.
+
+**A file I created in a skipped folder is not found.** That is what skip rules do. Check Settings → Indexing, change the rule and press Apply and re-index.
 
 **Does Buster upload anything?** No. It has no telemetry. The only network use is reading a network drive you chose to index, and the Help menu links, which open in your browser.
+
+**The shortcut does nothing, or says another program uses it.** Only one program can own a global shortcut. Choose another one in Settings → General; Buster keeps the previous shortcut when a new one is refused.
+
+**The quick search bar shows "still indexing".** It needs the index, just like the main window; right after the very first setup it is ready as soon as the scan finishes.
+
+**A filter I typed does nothing.** Check the chip under the search box: a dashed chip means Buster could not read the value (it says why when you point at it). Words ending in a colon that are not a known filter are searched as plain text.
 
 **Does Buster read my files?** Not for searching: names, sizes and dates come from the file system. Windows reads files to make thumbnails, and "Verify contents" in the duplicate finder reads the files you ask it to compare.
 
@@ -172,4 +288,4 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 
 ## Uninstalling
 
-Use **Settings → Apps → Installed apps → Buster → Uninstall**. Two folders remain for a clean removal by hand: your settings in `%APPDATA%\Buster` and the web view's cache in `%LOCALAPPDATA%\com.buster.app`. The portable version creates the same web view cache folder.
+Use **Settings → Apps → Installed apps → Buster → Uninstall**. The uninstaller also removes the sign-in task. Three folders remain for a clean removal by hand: your settings in `%APPDATA%\Buster`, the saved index in `%LOCALAPPDATA%\Buster`, and the web view's cache in `%LOCALAPPDATA%\com.buster.app`. The portable version creates the web view cache folder as well, and keeps its settings and saved index next to the program. If you used the portable version with **Start with Windows**, switch the option off before deleting it, or run `schtasks /Delete /TN Buster /F` in an administrator terminal.

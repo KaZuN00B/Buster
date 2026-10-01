@@ -5,34 +5,45 @@ import type { Settings } from './settings';
 
 export type Status =
   | { state: 'starting' }
+  /** First run: the engine waits until the setup wizard is finished. */
+  | { state: 'setup' }
   | { state: 'needsElevation' }
   | { state: 'scanning'; volume: string; done: number; total: number; volumesDone: number; volumesTotal: number }
-  | { state: 'ready'; records: number; indexMb: number; scanSecs: number; volumes: string[] }
+  | { state: 'ready'; records: number; indexMb: number; scanSecs: number; volumes: string[]; fromCache: boolean }
   | { state: 'rebaselining'; reason: string }
   | { state: 'error'; message: string };
 
 export type Row = { name: string; path: string; size: number; modified: number; isDir: boolean; kind: number };
-export type SortKey = 'none' | 'name' | 'path' | 'size' | 'modified';
+export type SortKey = 'none' | 'name' | 'path' | 'size' | 'modified' | 'relevance';
 export type SearchReply = { seq: number; rows: Row[]; known: number; complete: boolean; elapsedMs: number };
 export type AppInfo = { name: string; version: string; elevated: boolean };
-export type SearchArgs = {
-  query: string;
+/** Everything that restricts a search besides its text. Attribute fields are raw file attribute bits. */
+export type SearchFilters = {
   kinds: number;
   exts: string[];
-  sort: SortKey;
-  desc: boolean;
   minSize?: number;
   maxSize?: number;
+  /** Modified and created bounds, Unix milliseconds. */
   afterMs?: number;
   beforeMs?: number;
+  createdAfterMs?: number;
+  createdBeforeMs?: number;
+  attrAll?: number;
+  attrAny?: number;
+  attrNone?: number;
+  hideHidden?: boolean;
 };
+export type SearchArgs = SearchFilters & { query: string; sort: SortKey; desc: boolean };
+export type QuickReply = { seq: number; rows: Row[]; known: number; complete: boolean };
+/** Where the matches of a search are: biggest folders (full path, count), kinds (see KIND) and years of the last change. */
+export type FacetsReply = { total: number; folders: [string, number][]; kinds: [number, number][]; years: [number, number][] };
 export type DupFile = { path: string; size: number; modified: number; newest: boolean };
 export type DupGroup = { name: string; wasted: number; files: DupFile[] };
 export type DupReply = { seq: number; groups: DupGroup[]; totalGroups: number; totalFiles: number; totalWasted: number; elapsedMs: number };
 export type TrashReply = { trashed: number; freed: number; failed: { group: number; file: number; error: string }[] };
 export type VerifyReply = { hashes: (string | null)[]; identical: boolean };
 export type ExtStat = { ext: string; count: number; bytes: number };
-export type SettingsInfo = { path: string; portable: boolean };
+export type SettingsInfo = { path: string; portable: boolean; cache: string };
 export type VolumeInfo = {
   letter: string;
   label: string;
@@ -44,22 +55,41 @@ export type VolumeInfo = {
   message: string;
 };
 
+export type DriveInfo = Pick<VolumeInfo, 'letter' | 'label' | 'fs' | 'kind'>;
+
 export const PAGE = 100;
 
 /** Must match buster_core::kind. */
 export const KIND = { other: 0, folder: 1, image: 2, video: 3, audio: 4, pdf: 5, word: 6, excel: 7, powerpoint: 8, text: 9, archive: 10, app: 11 } as const;
 
+const wire = (a: SearchFilters) => ({
+  kinds: a.kinds,
+  exts: a.exts,
+  minSize: a.minSize,
+  maxSize: a.maxSize,
+  afterMs: a.afterMs,
+  beforeMs: a.beforeMs,
+  createdAfterMs: a.createdAfterMs,
+  createdBeforeMs: a.createdBeforeMs,
+  attrAll: a.attrAll,
+  attrAny: a.attrAny,
+  attrNone: a.attrNone,
+  hideHidden: a.hideHidden,
+});
+
 const real = {
   appInfo: () => invoke<AppInfo>('app_info'),
   status: () => invoke<Status>('get_status'),
-  search: (a: SearchArgs) =>
-    invoke<SearchReply>('search', {
-      query: a.query,
-      filters: { kinds: a.kinds, exts: a.exts, minSize: a.minSize, maxSize: a.maxSize, afterMs: a.afterMs, beforeMs: a.beforeMs },
-      sort: a.sort,
-      desc: a.desc,
-      limit: PAGE,
-    }),
+  search: (a: SearchArgs) => invoke<SearchReply>('search', { query: a.query, filters: wire(a), sort: a.sort, desc: a.desc, limit: PAGE }),
+  /** How many files each query would match, without changing the current search. */
+  probe: (variants: { query: string; filters: SearchFilters }[]) => invoke<number[]>('probe', { variants: variants.map((v) => ({ query: v.query, filters: wire(v.filters) })) }),
+  facets: (query: string, f: SearchFilters) => invoke<FacetsReply>('facets', { query, filters: wire(f) }),
+  quickSearch: (query: string, f: SearchFilters) => invoke<QuickReply>('quick_search', { query, filters: wire(f) }),
+  quickAct: (seq: number, pos: number, action: 'open' | 'reveal') => invoke<void>('quick_act', { seq, pos, action }),
+  quickTake: () => invoke<string | null>('quick_take'),
+  quickHide: () => invoke<void>('quick_hide'),
+  quickResize: (height: number) => invoke<void>('quick_resize', { height }),
+  quickToMain: (query: string) => invoke<void>('quick_to_main', { query }),
   findDuplicates: (bySize: boolean, minSize: number, includeAll: boolean) => invoke<DupReply>('find_duplicates', { bySize, minSize, includeAll }),
   verifyDuplicates: (seq: number, group: number) => invoke<VerifyReply>('verify_duplicates', { seq, group }),
   trashDuplicates: (seq: number, items: { group: number; file: number }[]) => invoke<TrashReply>('trash_duplicates', { seq, items }),
@@ -71,6 +101,12 @@ const real = {
   relaunchElevated: () => invoke<void>('relaunch_elevated'),
   extensionStats: () => invoke<ExtStat[]>('extension_stats'),
   getVolumes: () => invoke<VolumeInfo[]>('get_volumes'),
+  listDrives: () => invoke<DriveInfo[]>('list_drives'),
+  knownFolders: () => invoke<[string, string][]>('known_folders'),
+  pickFolder: (title: string) => invoke<string | null>('pick_folder', { title }),
+  finishSetup: (settings: Settings) => invoke<Settings>('finish_setup', { settings }),
+  applyAutostart: (enable: boolean, minimized: boolean) => invoke<void>('apply_autostart', { enable, minimized }),
+  applyHotkey: (hotkey: string) => invoke<void>('apply_hotkey', { hotkey }),
   getSettings: () => invoke<Settings>('get_settings'),
   setSettings: (settings: Settings) => invoke<Settings>('set_settings', { settings }),
   settingsInfo: () => invoke<SettingsInfo>('settings_info'),
@@ -91,6 +127,10 @@ export const on = MOCK
       volumes: (f: (v: VolumeInfo[]) => void): Promise<UnlistenFn> => listen<VolumeInfo[]>('volumes-changed', (e) => f(e.payload)),
       menu: (f: (id: string) => void): Promise<UnlistenFn> => listen<string>('menu', (e) => f(e.payload)),
       settings: (f: (s: Settings) => void): Promise<UnlistenFn> => listen<Settings>('settings-changed', (e) => f(e.payload)),
+      /** The quick search bar was shown (again). */
+      quickShow: (f: () => void): Promise<UnlistenFn> => listen('quick-show', () => f()),
+      /** The quick bar asked the main window to continue with this query. */
+      runQuery: (f: (q: string) => void): Promise<UnlistenFn> => listen<string>('run-query', (e) => f(e.payload)),
     };
 
 const BUCKETS = [48, 96, 128, 192, 256, 384, 512];

@@ -3,6 +3,12 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, on, type SortKey } from './api';
 
 export type CustomType = { id: string; name: string; extensions: string[] };
+/** What gets indexed. `include` only counts in `folders` mode; the skip flags map to fixed folder-name rules in the backend. */
+export type Indexing = { mode: 'all' | 'folders'; include: string[]; exclude: string[]; skipSystem: boolean; skipAppData: boolean; skipDev: boolean };
+/** `hotkeyTarget`: what the global shortcut opens, the small quick search bar or the main window. */
+export type General = { startWithWindows: boolean; startMinimized: boolean; closeToTray: boolean; hotkey: string; hotkeyTarget: 'quick' | 'window'; showHidden: boolean; rememberSearches: boolean };
+/** A saved search is one piece of text: the words and the filters (`report kind:pdf modified:7d`). */
+export type SavedSearch = { name: string; query: string };
 export type Settings = {
   version: number;
   theme: 'system' | 'light' | 'dark';
@@ -15,9 +21,18 @@ export type Settings = {
   hiddenFilters: string[];
   customTypes: CustomType[];
   drives: { removable: boolean; network: boolean; excluded: string[] };
+  indexing: Indexing;
+  general: General;
+  /** The first-run setup was completed; false shows the setup wizard instead of indexing. */
+  setupDone: boolean;
+  /** Searches that were run, newest first (kept on this PC only, and only while `general.rememberSearches`). */
+  history: string[];
+  saved: SavedSearch[];
 };
 
 export const DEFAULT_ACCENT = '#4f46e5';
+export const DEFAULT_INDEXING: Indexing = { mode: 'all', include: [], exclude: [], skipSystem: false, skipAppData: false, skipDev: false };
+export const DEFAULT_GENERAL: General = { startWithWindows: false, startMinimized: false, closeToTray: false, hotkey: '', hotkeyTarget: 'quick', showHidden: true, rememberSearches: true };
 export const DEFAULT_SETTINGS: Settings = {
   version: 1,
   theme: 'system',
@@ -30,12 +45,19 @@ export const DEFAULT_SETTINGS: Settings = {
   hiddenFilters: [],
   customTypes: [],
   drives: { removable: true, network: false, excluded: [] },
+  indexing: DEFAULT_INDEXING,
+  general: DEFAULT_GENERAL,
+  setupDone: false,
+  history: [],
+  saved: [],
 };
 
 export const ROW_HEIGHT = { compact: 26, comfortable: 32, spacious: 40 } as const;
 
 type Update = Partial<Settings> | ((s: Settings) => Partial<Settings>);
-type Ctx = { settings: Settings; update: (u: Update) => void; reset: () => void };
+export type Updater = (u: Update) => void;
+/** `adopt` replaces everything with a value the backend produced and drops any save still waiting. */
+type Ctx = { settings: Settings; update: Updater; reset: () => void; adopt: (s: Settings) => void };
 const SettingsContext = createContext<Ctx | null>(null);
 
 export function useSettings(): Ctx {
@@ -115,8 +137,18 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     (u: Update) => save({ ...latest.current, ...(typeof u === 'function' ? u(latest.current) : u) }),
     [save],
   );
-  const reset = useCallback(() => save({ ...DEFAULT_SETTINGS, customTypes: latest.current.customTypes }), [save]);
-  const value = useMemo(() => (settings ? { settings, update, reset } : null), [settings, update, reset]);
+  // appearance and view go back to defaults; what the user chose to index, their drives, file types and behavior stay
+  const reset = useCallback(() => {
+    const { customTypes, drives, indexing, general, setupDone, history, saved } = latest.current;
+    save({ ...DEFAULT_SETTINGS, customTypes, drives, indexing, general, setupDone, history, saved });
+  }, [save]);
+  const adopt = useCallback((s: Settings) => {
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    latest.current = s;
+    setSettings(s);
+  }, []);
+  const value = useMemo(() => (settings ? { settings, update, reset, adopt } : null), [settings, update, reset, adopt]);
 
   if (!value) return null;
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

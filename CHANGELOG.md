@@ -4,6 +4,39 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Quick search bar.** The global shortcut (or the tray menu, Tools > Quick search bar, `Buster.exe --quick`, `Buster.exe --query "text"`) opens a small frameless search box above any program: best matches first, at most eight rows, Enter opens, Ctrl+Enter shows in Explorer, Shift+Enter copies the path, Alt+Enter continues in the main window, Esc or a click elsewhere closes it. It has its own search session, closes its window after ten idle minutes, and opens in about 0.2 s the first time. Settings > General > Shortcut opens chooses between the bar (default) and the main window.
+- **Typed filters.** `kind:` `ext:` `size:` `modified:` `created:` `in:` `is:` in the search box become removable chips and combine with the Type, size and date menus; completions appear as you type (Tab takes the first), an empty box offers examples, and a filter Buster cannot read is shown with the reason. The same box syntax works in the quick bar.
+- **Quotes** keep a phrase together (`"annual report"`), also for `in:"my docs"`.
+- **Sort: Best match** (main window and the quick bar): exact names, then names starting with your words, then word starts, then the rest; files outside system and cache folders first, shorter names, newer files. A shortcut answers the first page without ranking every match.
+- Created-date and file-attribute filters in the backend (hidden, system, read-only, compressed, encrypted, link, cloud-only).
+
+- **When nothing matches**, Buster counts what relaxed versions of the search would find (without a word, without a filter, including hidden files) and offers them, and says what the index leaves out on purpose with a link to change it. The status bar says **leaving out ...** with the same link.
+- **Narrow** button (folders, types and years of the current results with counts; a click adds a filter), computed in about 0.1 s for a million matches.
+- **Saved and recent searches**: the star in the search box, a list when the box is empty (also in the quick bar), Alt + Up/Down, and Settings > General > Remember my searches. A search is stored as one text with its filters written out.
+
+### Fixed
+- With an empty search and "hide hidden files" on, the exact result total still counted hidden files.
+
+## [0.3.0] - 2026-10-01
+
+The "set it up once" release: Buster no longer re-indexes on every start, and it asks how you want it set up.
+
+### Added
+- **Saved index.** Buster saves its index when it closes (and every few minutes while it runs) and loads it on the next start, so results are there in about 0.1 s instead of after a rescan: 1.47 million files start in 0.12 s from the saved copy against 4.6 s from scratch. NTFS drives then catch up from the saved USN journal position, so only what changed while Buster was closed is read. A drive whose journal was reset or whose volume serial changed, and walked (non-NTFS) drives, are read again; a saved index from another Buster version, made with other folder rules or damaged is ignored and rebuilt. The file is `%LOCALAPPDATA%\Buster\index.bin` (next to `Buster.exe` in portable mode).
+- **First-run setup wizard** (Welcome, What to index, Drives, Look and feel, Behavior, Review). Nothing is scanned until you finish or skip it. Run it again from Tools > Setup wizard or Settings > Data.
+- **Folder rules.** Index everything or only chosen folders; never index chosen folders; skip Windows and program files, AppData, or developer folders (`node_modules`, `.git`, `__pycache__`, `.cache`). The rules apply to scans and to live changes. Changing them in Settings > Indexing asks for "Apply and re-index".
+- **Settings > Indexing and Settings > General.** Start with Windows (a scheduled task with the rights the index needs, so no prompt at sign-in), start in the tray, keep running in the tray when the window is closed, a global shortcut to open Buster (five presets), and show or hide hidden and system files.
+- Native "choose a folder" dialog and one-click buttons for Documents, Desktop, Downloads, Pictures, Music and Videos.
+- The uninstaller removes the sign-in task.
+- Only one Buster runs at a time: starting it again (Start menu, shortcut, double click) brings the running copy to the front instead of opening a second index. "Restart as administrator" hands over cleanly, and the global shortcut lifts the window above other programs.
+
+### Changed
+- The first-run progress screen says the scan happens once.
+- Settings files from before the wizard count as already set up, so upgrading does not show the wizard. The first start after upgrading builds the saved index once.
+- "Reset to defaults" keeps your folder rules, drives, file types and behavior options.
+- Dialogs taller than the window now scroll inside the dialog.
+
 ## [0.2.0] - 2026-10-01
 
 The "make it yours, find and clean, every drive" release.

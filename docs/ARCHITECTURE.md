@@ -13,7 +13,7 @@ flowchart TB
   end
   NTFS --> ENG
   WALK --> ENG
-  ENG[buster-engine<br/>drive plans, hot-plug, status, search sessions] --> CORE
+  ENG[buster-engine<br/>drive plans, hot-plug, saved index, status, search sessions] --> CORE
   CORE[buster-core<br/>index, queries, duplicates] --> APP
   THUMB[buster-thumb<br/>shell thumbnails] --> APP
   APP[src-tauri<br/>IPC, menu, settings, thumbnails protocol] --> UI[ui<br/>Next.js static export]
@@ -25,13 +25,13 @@ The app is one Windows process (the Tauri shell with the engine inside) plus the
 
 | Crate | Responsibility |
 |---|---|
-| `buster-core` | The index: record columns, name arenas, queries (text, path, type, size, date), live overlay, file kinds, extension catalog, duplicate detection. Platform independent, no I/O. |
+| `buster-core` | The index: record columns, name arenas, queries (text, path, type, size, date, hidden), live overlay, file kinds, extension catalog, duplicate detection, folder rules (`ScopeRules`), snapshot serialization. Platform independent; the only I/O is reading and writing a stream. |
 | `buster-ntfs` | Raw-volume MFT parser and bulk scanner, USN journal reader, journal creation, privilege detection (`Volume`, `is_elevated`). |
 | `buster-walk` | `scan` (parallel breadth-first walk), `Tree::resync_dir` (diff a directory against the index), `watch` (change notifications), `drives` (what is plugged in). |
-| `buster-engine` | Chooses a method per drive, runs scans and watchers, handles hot-plug and re-baselining, publishes status and drive lists, and implements search sessions (paging, sorting, filters). |
-| `buster-thumb` | `IShellItemImageFactory` to PNG. |
-| `src-tauri` | Tauri commands and events, native menu, settings file, thumbnail worker pool and `bthumb://` protocol, duplicate sessions and the Recycle Bin operation. |
-| `ui` | React UI: virtualized list and grid, dialogs, settings provider, mock backend for browser-only development. |
+| `buster-engine` | Waits for first-run setup, loads and saves the index file, chooses a method per drive, runs scans and watchers (resuming NTFS volumes from their saved journal position), handles hot-plug and re-baselining, applies the folder rules, publishes status and drive lists, and implements search sessions (paging, sorting, filters). |
+| `buster-thumb` | `IShellItemImageFactory` to PNG; the native folder picker and the user's standard folders. |
+| `src-tauri` | Tauri commands and events, native menu, settings file, sign-in task, global shortcut, tray, thumbnail worker pool and `bthumb://` protocol, duplicate sessions and the Recycle Bin operation. |
+| `ui` | React UI: virtualized list and grid, dialogs, setup wizard and the option panels it shares with Settings, settings provider, mock backend for browser-only development. |
 
 ## The index (`buster-core`)
 
@@ -60,6 +60,54 @@ A change in the set of fixed NTFS drives triggers a rescan of the NTFS part; wal
 
 `ReadDirectoryChangesW` says *which path* changed but not reliably *what* happened (events coalesce, renames arrive as pairs, buffers overflow). Buster treats each event as a hint: the affected directory is listed again and compared with the in-memory tree, producing exact add, remove and update records, including whole removed or new subtrees. If the notification buffer overflows, the drive is walked again.
 
+## Quick search bar
+
+`quick.rs` owns a second window (`quick.html`, label `quick`): frameless, transparent, always on top, no taskbar button. It is created on first use and destroyed again after ten idle minutes, because a second web view costs about 100 MB; creating it takes about 0.2 s. It copies the main window's WebView2 browser arguments, because WebView2 refuses two windows with different options on one data folder. The page sizes the window to its card (`quick_resize`), so the transparent window never covers more than it draws, and the backend hides the window when it loses focus (after a 0.5 s grace for activation).
+
+The bar has its own search session (`quick_search`, `quick_act`), so the main window's results, paging and thumbnails are untouched. A second start (`--quick`, `--query`) reaches the running copy through the single-instance hand-over; the pending text is stored in the backend and fetched by the page (`quick_take`), so it is not lost when the window did not exist yet.
+
+### Best match
+
+`Generation::rank` packs a sort key above every record id: the match class of the worst-matching search word (0 = the name without its extension is the word, 1 = it starts with it, 2 = it starts a word, 3 = it is inside a word), then 1 for files under system and cache folders (Windows, Program Files, ProgramData, AppData, `node_modules`, `.git` and similar), then the name length without extension, then the days since the last change (newer first). Sorting the numbers sorts the matches. `rank_top` answers the first page without ranking every match: names that start with the first word are exactly the class 0 and 1 matches and are found by binary search in the sorted-name permutation, so when at least `k` of them satisfy the whole query they are the top `k` (a randomized test compares it with the full ranking). Otherwise, and when someone scrolls past the first page, every match is ranked and ordered lazily like the size sort.
+
+### Narrowing, probing and remembering
+
+- `probe` counts what several variants of a search would find (`count_matches`, no session, no change to the current results); the UI asks it for "this search without X" when a search finds nothing and offers the variants that find something.
+- `facets` runs the search once, then `Generation::facets` counts the parent folders, kinds and years of every match (a hash map per folder, the biggest eight get their full path) and returns them with the exact total: about 0.1 s for a million matches. The UI turns a click into a filter token in the search text, so there is no hidden state: what you see in the box is what runs.
+- Saved and recent searches are plain strings in `settings.json` (`saved`, `history`): the menus are written out as filters (`fullQuery`) before they are kept, so one string is a whole search, and the quick bar and `--query` can run it too. `sanitize()` caps them (30 recent, 50 saved, 512 bytes each, no control characters) and forgets the history when "Remember my searches" is off.
+
+### Typed filters
+
+`ui/lib/tokens.ts` parses `key:value` words out of the search text (no imports, covered by Node tests) and the UI turns them into the structured filters the backend already has: kinds, extensions, size, modified and created ranges, and raw attribute bits (all of, any of, none of). The backend only adds quoting to the plain text (`"annual report"`). Keeping the syntax in the UI means the chips, the Type dropdown, the quick bar and `--query` share one parser, and the query engine stays a function of structured input.
+
+## Saved index and startup
+
+The index lives in memory, but the engine writes it to one file so a start does not have to read the disk again. The file (`%LOCALAPPDATA%\Buster\index.bin`, or next to the exe in portable mode) is laid out as:
+
+```
+BUSTERIX | format u32 | header length u64 | header JSON | snapshot | scope state | ENDBUSTR
+```
+
+The header holds the Buster version, a fingerprint of the folder rules, and for each drive its method, volume serial number and (for NTFS) the USN journal id and next USN. The snapshot is the columns, the two name arenas, the sorted-name permutation and the id hash, written as raw little-endian arrays and checked for consistency when read (a damaged file is "no cache", never a crash). The file is written to a temporary name, synced and renamed, so a crash or power loss leaves the previous copy.
+
+Start sequence:
+
+1. If setup is not finished, the engine reports `setup` and waits; the UI shows the wizard and `finish_setup` supplies the drive and folder choices.
+2. Otherwise the engine loads the file. It is used only if the version and the rules fingerprint match. The cached index is published immediately and the status becomes `ready` with `fromCache: true` (0.12 s for 1.47 million files).
+3. Each NTFS volume is *resumed*: if its serial number matches and its journal id is the same with the saved position still available (`Volume::can_resume`), the USN watcher starts from the saved position and replays what happened while Buster was closed. Any other NTFS volume is scanned from the MFT again and replaces only its own records.
+4. Walked drives keep their cached records and are walked again in the background (which adds, updates and removes by diffing), because a folder walk has no journal to replay.
+
+The journal position is read *before* the snapshot is taken, so the file is never older than its cursor: replaying a few changes twice is harmless, missing one is not. A saver thread writes the file after the first scan and then at most every five minutes while something changed; `Engine::shutdown` writes it once more when the program exits (about 0.8 s for 159 MB). While the journal is quiet the watcher still reports its position every 30 seconds so the saved cursor does not fall behind the journal's tail.
+
+## Folder rules
+
+`ScopeRules` (settings: indexing mode, folders to include, folders to exclude, skip lists) is applied in two places, so the index always means "what the rules allow":
+
+- **Whole volumes.** After a scan, `Generation::scoped` produces a builder that keeps only allowed records, atomically with the replace or rebase (writers hold the lock). In "folders" mode ancestors of an included folder are kept so full paths still resolve; drives that contain no included folder are Off.
+- **Live changes.** `ScopeState::filter_changes` decides for each USN or watcher change whether it is in scope. It keeps packed (volume, id) sets of excluded directories, included directories and kept ancestors, which are learned during scans and updated as directories are created, moved and removed, and are saved with the index so a resumed start filters correctly. Within one batch a directory reported before its parent is still classified correctly: the batch is processed repeatedly until nothing more can be learned.
+
+Changing the rules changes the fingerprint, so the saved index is discarded and the engine scans again under the new rules.
+
 ## Search sessions
 
 A search creates a `Session` holding the query, its filters and the ids found so far. The UI asks for pages by offset; the session extends itself on demand.
@@ -86,13 +134,16 @@ The exact total is computed on another thread and pushed to the UI as an event.
 
 Removal (`trash_duplicates`) works on a backend session and enforces: valid session, valid indexes, at least one live copy per group, size unchanged since the scan, no wildcard characters in the path, and `SHFileOperationW` with `FOF_ALLOWUNDO | FOF_WANTNUKEWARNING` so the Recycle Bin is used and Windows warns instead of silently deleting permanently.
 
-## Settings
+## Settings and the setup wizard
 
-`settings.rs` owns the JSON file (`%APPDATA%\Buster\settings.json`, or next to the exe in portable mode). Every value is validated by `sanitize()` on load and on save; the UI always receives the cleaned value back. Saves are atomic (write a temp file, then rename).
+`settings.rs` owns the JSON file (`%APPDATA%\Buster\settings.json`, or next to the exe in portable mode). Every value is validated by `sanitize()` on load and on save; the UI always receives the cleaned value back. Saves are atomic (write a temp file, then rename). A settings file from before the wizard existed has no `setupDone` key and counts as set up.
+
+The wizard and the Settings tabs share one set of option panels (`ui/app/prefs.tsx`). The wizard edits a draft and applies it at the end (`finish_setup` on first run, a normal settings save when re-run); the Indexing tab edits a draft too, because applying folder rules rebuilds the index. Only one copy runs (`tauri-plugin-single-instance`); a second start shows the first window and exits, and a copy started by "Restart as administrator" waits for the old one to exit first (`--after-exit <pid>`) so it is not mistaken for a second copy. Windows-level options go through their own commands so a failure can be shown: `apply_autostart` creates or removes a scheduled task (`schtasks /Create /XML`, run level highest available, so the elevated app starts at sign-in without a UAC prompt) and `apply_hotkey` registers one of a fixed list of global shortcuts.
 
 ## Known design limits
 
-- The index is rebuilt on each start; the saved index and the service split are the next structural steps ([roadmap](ROADMAP.md)).
+- The saved index is a full rewrite (about 0.8 s for 159 MB); incremental saving and the service split are the next structural steps ([roadmap](ROADMAP.md)).
+- Walked drives are re-walked on every start; they have no journal to replay.
 - The worst-case substring scan is memory-bandwidth bound: p95 about 6 ms at 5M records and about 11.5 ms at 10M (synthetic names).
 - Walked drives have synthetic file ids, so a rename of a file appears as remove plus add.
 - The duplicate list is capped at the 2,000 largest groups.

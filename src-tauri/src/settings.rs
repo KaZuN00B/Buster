@@ -2,12 +2,13 @@
 //! Location: `%APPDATA%\Buster\settings.json`, or next to `Buster.exe` when a `portable.flag` or `settings.json`
 //! file already exists there (portable mode). Everything coming from the UI is validated before it is saved.
 
+use buster_core::ScopeRules;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const THEMES: [&str; 3] = ["system", "light", "dark"];
 const DENSITIES: [&str; 3] = ["compact", "comfortable", "spacious"];
-const SORTS: [&str; 5] = ["none", "name", "path", "size", "modified"];
+const SORTS: [&str; 6] = ["none", "name", "path", "size", "modified", "relevance"];
 pub const DEFAULT_ACCENT: &str = "#4f46e5";
 const MAX_TYPES: usize = 50;
 const MAX_EXTS: usize = 50;
@@ -68,6 +69,122 @@ impl Default for Drives {
     }
 }
 
+/// What gets indexed. Everything on every drive unless the user narrows it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Indexing {
+    /// `all` or `folders` (only the folders in `include`).
+    pub mode: String,
+    pub include: Vec<String>,
+    /// Folders never indexed.
+    pub exclude: Vec<String>,
+    /// Leave out Windows, Program Files and ProgramData.
+    pub skip_system: bool,
+    /// Leave out every AppData folder.
+    pub skip_app_data: bool,
+    /// Leave out `node_modules`, `.git`, `__pycache__` and `.cache` folders.
+    pub skip_dev: bool,
+}
+
+impl Default for Indexing {
+    fn default() -> Self {
+        Indexing {
+            mode: "all".into(),
+            include: Vec::new(),
+            exclude: Vec::new(),
+            skip_system: false,
+            skip_app_data: false,
+            skip_dev: false,
+        }
+    }
+}
+
+/// Behaviour of the program itself.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct General {
+    /// Start at sign-in (a scheduled task with the rights the index needs, so there is no prompt each time).
+    pub start_with_windows: bool,
+    /// When started at sign-in, stay in the tray instead of opening a window.
+    pub start_minimized: bool,
+    /// The close button hides the window to the tray; Buster keeps running and reopens instantly.
+    pub close_to_tray: bool,
+    /// Global shortcut; empty = none.
+    pub hotkey: String,
+    /// What the shortcut opens: `quick` (the small search bar) or `window` (the main window).
+    pub hotkey_target: String,
+    /// Show files and folders marked hidden or system.
+    pub show_hidden: bool,
+    /// Keep the searches you run (on this PC only) so they can be run again from the search box.
+    pub remember_searches: bool,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        General {
+            start_with_windows: false,
+            start_minimized: false,
+            close_to_tray: false,
+            hotkey: String::new(),
+            hotkey_target: "quick".into(),
+            show_hidden: true,
+            remember_searches: true,
+        }
+    }
+}
+
+/// A search the user saved: everything is in the text, filters included (`report kind:pdf modified:7d`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SavedSearch {
+    pub name: String,
+    pub query: String,
+}
+
+impl Default for SavedSearch {
+    fn default() -> Self {
+        SavedSearch {
+            name: String::new(),
+            query: String::new(),
+        }
+    }
+}
+
+const MAX_HISTORY: usize = 30;
+const MAX_SAVED: usize = 50;
+
+/// Search text as kept in the history: no control characters, trimmed, at most 512 bytes.
+fn clean_query(q: &str) -> Option<String> {
+    let q: String = q.chars().filter(|c| !c.is_control()).collect();
+    let q = q.trim();
+    (!q.is_empty() && q.len() <= 512).then(|| q.to_string())
+}
+
+pub const HOTKEYS: [&str; 6] = [
+    "",
+    "Ctrl+Alt+Space",
+    "Ctrl+Shift+Space",
+    "Ctrl+Alt+F",
+    "Ctrl+Shift+F",
+    "Win+Shift+F",
+];
+
+/// An absolute Windows path (`D:\Projects`) without trailing backslash, or None if it does not look like one.
+fn clean_path(p: &str) -> Option<String> {
+    let p = p.trim().replace('/', "\\");
+    let p = p.trim_end_matches('\\');
+    let b = p.as_bytes();
+    let ok = (2..=260).contains(&p.len())
+        && b[0].is_ascii_alphabetic()
+        && b[1] == b':'
+        && (p.len() == 2 || b[2] == b'\\')
+        && !p
+            .chars()
+            .any(|c| c.is_control() || "<>\"|?*".contains(c) && c != '\\')
+        && !p.split('\\').any(|c| c == "..");
+    ok.then(|| format!("{}{}", b[0].to_ascii_uppercase() as char, &p[1..]))
+}
+
 /// A file type the user defined: a name and a list of extensions, shown as a filter chip.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(default, rename_all = "camelCase")]
@@ -96,6 +213,13 @@ pub struct Settings {
     pub hidden_filters: Vec<String>,
     pub custom_types: Vec<CustomType>,
     pub drives: Drives,
+    pub indexing: Indexing,
+    pub general: General,
+    /// The first-run setup was completed (or skipped).
+    pub setup_done: bool,
+    /// Searches that were run, newest first; empty unless `general.remember_searches`.
+    pub history: Vec<String>,
+    pub saved: Vec<SavedSearch>,
 }
 
 impl Default for Settings {
@@ -112,6 +236,11 @@ impl Default for Settings {
             hidden_filters: Vec::new(),
             custom_types: Vec::new(),
             drives: Drives::default(),
+            indexing: Indexing::default(),
+            general: General::default(),
+            setup_done: false,
+            history: Vec::new(),
+            saved: Vec::new(),
         }
     }
 }
@@ -201,7 +330,97 @@ impl Settings {
         letters.sort();
         letters.dedup();
         self.drives.excluded = letters;
+
+        let clean_list = |v: &[String]| {
+            let mut out: Vec<String> = v.iter().filter_map(|p| clean_path(p)).collect();
+            out.sort_by_key(|p| p.to_ascii_lowercase());
+            out.dedup_by_key(|p| p.to_ascii_lowercase());
+            out.truncate(100);
+            out
+        };
+        self.indexing.include = clean_list(&self.indexing.include);
+        self.indexing.exclude = clean_list(&self.indexing.exclude);
+        if self.indexing.mode != "folders" || self.indexing.include.is_empty() {
+            self.indexing.mode = "all".into();
+        }
+        if self.general.hotkey_target != "window" {
+            self.general.hotkey_target = "quick".into();
+        }
+        if !HOTKEYS.contains(&self.general.hotkey.as_str()) {
+            self.general.hotkey = String::new();
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.history = if self.general.remember_searches {
+            self.history
+                .iter()
+                .filter_map(|q| clean_query(q))
+                .filter(|q| seen.insert(q.clone()))
+                .take(MAX_HISTORY)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.saved = self
+            .saved
+            .iter()
+            .filter_map(|s| {
+                let query = clean_query(&s.query)?;
+                let name: String = s
+                    .name
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(60)
+                    .collect();
+                let name = name.trim();
+                Some(SavedSearch {
+                    name: if name.is_empty() {
+                        query.chars().take(40).collect()
+                    } else {
+                        name.to_string()
+                    },
+                    query,
+                })
+            })
+            .filter(|s| seen.insert(s.query.clone()))
+            .take(MAX_SAVED)
+            .collect();
         self
+    }
+}
+
+impl Settings {
+    /// The folder rules the engine applies. "Everything" mode with nothing excluded gives the default (no filtering).
+    pub fn scope_rules(&self) -> ScopeRules {
+        let i = &self.indexing;
+        let mut skip_names: Vec<String> = Vec::new();
+        if i.skip_dev {
+            skip_names.extend(["node_modules", ".git", "__pycache__", ".cache"].map(String::from));
+        }
+        if i.skip_app_data {
+            skip_names.push("appdata".into());
+        }
+        ScopeRules {
+            include: if i.mode == "folders" {
+                i.include.clone()
+            } else {
+                Vec::new()
+            },
+            exclude: i.exclude.clone(),
+            skip_names,
+            skip_root_names: if i.skip_system {
+                [
+                    "windows",
+                    "program files",
+                    "program files (x86)",
+                    "programdata",
+                ]
+                .map(String::from)
+                .to_vec()
+            } else {
+                Vec::new()
+            },
+        }
     }
 }
 
@@ -210,6 +429,8 @@ impl Settings {
 pub struct SettingsInfo {
     pub path: String,
     pub portable: bool,
+    /// Where the saved index lives.
+    pub cache: String,
 }
 
 fn exe_dir() -> Option<PathBuf> {
@@ -237,22 +458,49 @@ pub fn info() -> SettingsInfo {
     SettingsInfo {
         path: d.join("settings.json").to_string_lossy().into_owned(),
         portable,
+        cache: cache_path().to_string_lossy().into_owned(),
     }
 }
 
 /// Load settings; a missing file gives defaults, a corrupt one is kept as `settings.json.bad` and replaced by defaults.
+/// A settings file from before the first-run setup existed counts as already set up.
 pub fn load() -> Settings {
     let path = dir().0.join("settings.json");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Settings::default();
     };
-    match serde_json::from_str::<Settings>(&text) {
-        Ok(s) => s.sanitize(),
-        Err(_) => {
+    let parsed = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            let had_setup_key = v.get("setupDone").is_some();
+            serde_json::from_value::<Settings>(v)
+                .ok()
+                .map(|s| (s, had_setup_key))
+        });
+    match parsed {
+        Some((mut s, had_key)) => {
+            if !had_key {
+                s.setup_done = true;
+            }
+            s.sanitize()
+        }
+        None => {
             let _ = std::fs::rename(&path, path.with_extension("json.bad"));
             Settings::default()
         }
     }
+}
+
+/// Where the saved index lives: next to the program in portable mode, otherwise in the local (non-roaming) app data.
+pub fn cache_path() -> PathBuf {
+    let (d, portable) = dir();
+    if portable {
+        return d.join("index.bin");
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("Buster").join("index.bin")
 }
 
 /// Write atomically (temp file, then rename) so a crash never leaves half a settings file.
@@ -309,6 +557,98 @@ mod tests {
         );
         assert_eq!(s.sort.key, "none");
         assert_eq!(s.hidden_filters, vec!["photos"]);
+    }
+
+    #[test]
+    fn indexing_paths_modes_and_rules() {
+        let mut s = Settings::default();
+        s.indexing.mode = "folders".into();
+        s.indexing.include = vec![
+            "d:/Projects/".into(),
+            "D:\\projects".into(),
+            "..\\x".into(),
+            "C:\\a\\..\\b".into(),
+            "relative".into(),
+            "E:\\ok folder".into(),
+        ];
+        s.indexing.exclude = vec!["c:\\Users\\me\\Downloads\\".into(), "bad|name".into()];
+        s.indexing.skip_dev = true;
+        s.indexing.skip_system = true;
+        let s = s.sanitize();
+        assert_eq!(
+            s.indexing.include,
+            vec!["D:\\Projects", "E:\\ok folder"],
+            "cleaned, deduplicated case-insensitively (first spelling wins), junk dropped"
+        );
+        assert_eq!(s.indexing.exclude, vec!["C:\\Users\\me\\Downloads"]);
+        let r = s.scope_rules();
+        assert_eq!(r.include.len(), 2);
+        assert!(
+            r.skip_names.contains(&"node_modules".to_string())
+                && r.skip_root_names.contains(&"windows".to_string())
+        );
+        // "folders" with nothing to include falls back to everything; defaults give no rules at all
+        let mut e = Settings::default();
+        e.indexing.mode = "folders".into();
+        assert_eq!(e.sanitize().indexing.mode, "all");
+        assert!(Settings::default().scope_rules().is_default());
+    }
+
+    #[test]
+    fn hotkeys_are_limited_to_known_shortcuts() {
+        let mut s = Settings::default();
+        s.general.hotkey = "Ctrl+Alt+Space".into();
+        assert_eq!(s.clone().sanitize().general.hotkey, "Ctrl+Alt+Space");
+        s.general.hotkey = "Ctrl+Alt+Delete; calc".into();
+        assert_eq!(s.sanitize().general.hotkey, "");
+    }
+
+    #[test]
+    fn history_and_saved_searches_are_cleaned_and_capped() {
+        let mut s = Settings::default();
+        s.history = vec![
+            "  report kind:pdf ".into(),
+            "report kind:pdf".into(),
+            "".into(),
+            "bad\u{7}text".into(),
+            "x".repeat(600),
+        ];
+        s.history.extend((0..60).map(|i| format!("q{i}")));
+        s.saved = vec![
+            SavedSearch {
+                name: "  ".into(),
+                query: "invoices kind:pdf modified:thisyear".into(),
+            },
+            SavedSearch {
+                name: "dup".into(),
+                query: "invoices kind:pdf modified:thisyear".into(),
+            },
+            SavedSearch {
+                name: "y".repeat(100),
+                query: "photos".into(),
+            },
+            SavedSearch {
+                name: "empty".into(),
+                query: " ".into(),
+            },
+        ];
+        let s = s.sanitize();
+        assert_eq!(s.history[0], "report kind:pdf", "trimmed and deduplicated");
+        assert_eq!(s.history[1], "badtext", "control characters dropped");
+        assert_eq!(s.history.len(), 30, "capped");
+        assert!(s.history.iter().all(|q| q.len() <= 512));
+        assert_eq!(s.saved.len(), 2, "duplicates and empty searches dropped");
+        assert_eq!(
+            s.saved[0].name, "invoices kind:pdf modified:thisyear",
+            "name defaults to the text"
+        );
+        assert_eq!(s.saved[1].name.chars().count(), 60);
+        // switching memory off forgets the history, but saved searches are the user's own choice
+        let mut off = s.clone();
+        off.general.remember_searches = false;
+        let off = off.sanitize();
+        assert!(off.history.is_empty());
+        assert_eq!(off.saved.len(), 2);
     }
 
     #[test]

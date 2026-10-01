@@ -3,8 +3,8 @@
 ## Automated tests
 
 ```powershell
-cargo test --workspace --release    # about 35 unit tests across the crates
-cd ui; npm run typecheck; npm run build
+cargo test --workspace --release    # about 50 Rust unit tests across the crates (plus 10 for the filter syntax in `ui`)
+cd ui; npm run typecheck; npm run test; npm run build
 cargo fmt --all -- --check
 ```
 
@@ -12,11 +12,11 @@ CI (`.github/workflows/ci.yml`) runs all of these on a Windows runner for every 
 
 | Crate | What the tests cover |
 |---|---|
-| `buster-core` | Search semantics (case, Unicode, multi-term, path terms, path-only fast path against an exact check), create, delete, rename and folder moves through the overlay, compaction, type, extension, size and date filters, name-order listing, duplicates (hard links, skip lists, overlay), volume replacement |
+| `buster-core` | Quoted phrases, created-date and attribute filters, relevance ranking and its shortcut (compared with the full ranking on pseudo-random data), snapshot write and read round trip and rejection of damaged data, folder rules (excluded and included paths, skipped names, ancestors kept, live changes with a child before its parent, state persistence), search semantics (case, Unicode, multi-term, path terms, path-only fast path against an exact check), create, delete, rename and folder moves through the overlay, compaction, type, extension, size and date filters, name-order listing, duplicates (hard links, skip lists, overlay), volume replacement |
 | `buster-ntfs` | MFT record parsing: names and namespaces, sizes, attribute lists and extension records, fixups, run lists, corrupt input |
 | `buster-walk` | Scan against a real directory walk, directory diffing (adds, removes, renames, kind changes, vanished directories), cancellation, the live change watcher |
-| `buster-engine` | Exact top-K ordering across pages, filters in sessions |
-| `src-tauri` | Settings validation and defaults |
+| `buster-engine` | Exact top-K ordering across pages, filters in sessions, the saved index file (round trip, other version, other rules, truncated and garbage files) |
+| `src-tauri` | Settings validation and defaults, folder-rule and shortcut validation, upgrade from a settings file without `setupDone`, the sign-in task file (UTF-16 with byte order mark, escaping) |
 
 ## Live checks on a real volume
 
@@ -34,6 +34,9 @@ cargo run --release -p buster-engine --example rebaseline -- 60
 
 # Folder-walk speed on any tree
 cargo run --release -p buster-walk --example walkbench -- "C:\Windows" 8
+
+# Cold start, then a warm start from the saved index (writes and deletes its own index file)
+cargo run --release -p buster-engine --example restart
 ```
 
 `verify` on a live system drive shows a few dozen differences from files created or deleted while it ran; on a quiet scratch volume the difference should be zero.
@@ -55,6 +58,34 @@ Replace `exfat` with `fat32` for FAT32. Start Buster, add and remove files on `W
 
 Do not test the duplicate finder on real folders. Create files in a scratch folder, give them different modification times, and check the group order, the refusal to remove every copy, and the Recycle Bin result.
 
+## Testing startup, setup and folder rules
+
+Use a throwaway copy of the program so your own settings and saved index stay untouched: copy `buster.exe` to an empty folder and create an empty `portable.flag` next to it. Settings and the saved index then live in that folder.
+
+1. First start: the wizard appears and nothing is scanned (no disk activity, no `index.bin`). Finish it with "Only the folders I choose" and one folder: only files under that folder are found.
+2. Close Buster (File > Exit). `index.bin` appears. Start it again: the file list is there almost at once and the wizard does not return. Create a file in the folder while Buster is closed; it shows up after the start.
+3. Settings > Indexing: add the folder to "Never index these folders" and Apply. The index shrinks and a new file in it never appears.
+4. Settings > General: with Buster elevated, switch Start with Windows on, check `schtasks /Query /TN Buster /XML`, switch it off and check the task is gone. Pick a shortcut, hide the window with the close button (with "keep running" on), and press the shortcut.
+5. Delete the folder afterwards, and the task if a test left one (`schtasks /Delete /TN Buster /F`).
+
+## Testing the quick search bar
+
+Same throwaway portable copy as above, plus a build whose WebView2 has a debug port (set `TAURI_CONFIG` to a window list with `additionalBrowserArgs: "--remote-debugging-port=9333 ..."` while building; both windows then share it) so a script can drive the pages. Seed `settings.json` with `setupDone: true` and a shortcut (Ctrl+Shift+Space is usually free), start the copy, and:
+
+1. Press the shortcut: the bar appears centered on the screen with the mouse, in front, without a menu bar, and its box has focus. Time the first press (creates the window) and later ones.
+2. Type a name that several test files share and check the order: exact name, name start, word start, inside a word.
+3. Enter on a folder opens an Explorer window; Ctrl+Enter on a file shows its folder; Shift+Enter puts the full path on the clipboard (save and restore the clipboard around the test, and never test Enter on a text file: it opens as a tab in your own Notepad); Alt+Enter shows the main window with the same text.
+4. The shortcut toggles, clicking another window and Esc close the bar; with "Shortcut opens: main window" it shows the main window instead.
+5. `Buster.exe --query text` from a second process shows the bar with that text in the running copy and exits.
+6. Idle clean-up: start the copy with the environment variable `BUSTER_QUICK_IDLE_SECS=16` (default 600), open and close the bar, wait; its window disappears, and the next press creates it again and it works.
+
+## Browser tests of the UI
+
+The checks that matter are written as small scripts against the mock backend: typed filters and chips, completions, the quick bar's keys, saved and recent searches, Alt+Up/Down, the Narrow bar, and the "nothing matches" suggestions. Real-app scripts then repeat the important ones against the real index (a unique name for every test file, because your own disk has files named almost anything).
+
+
+`http://localhost:3000/?mock` (and `/quick.html?mock`, `/?mock&setup`) run the whole UI against the mock backend; the quick bar records its backend calls in `window.__quick`, and `window.__mockQuickShow('text')` behaves like pressing the shortcut. Drive them with any headless Chrome.
+
 ## UI development without the backend
 
 ```powershell
@@ -62,12 +93,12 @@ cd ui; npm run dev
 # open http://localhost:3000/?mock
 ```
 
-The mock backend serves a fake 200,000-file index, fake duplicate groups and an in-memory settings store, so every screen can be built and screenshotted without touching real files. In mock mode `window.__mockMenu('settings')` behaves like choosing that menu item.
+The mock backend serves a fake 200,000-file index, fake duplicate groups and an in-memory settings store, so every screen can be built and screenshotted without touching real files. In mock mode `window.__mockMenu('settings')` behaves like choosing that menu item, and `http://localhost:3000/?mock&setup` starts like a first run (the wizard, then a fake scan).
 
 ## Release checklist
 
 1. `cargo fmt`, `cargo test --workspace --release`, `npm run typecheck`, `npm run build`.
-2. Run the installer from a clean state; check it starts, shows first-run progress, asks for elevation when started normally, and uninstalls.
+2. Run the installer from a clean state; check it starts, shows the setup wizard and then first-run progress, asks for elevation when started normally, starts instantly the second time, and uninstalls (including the sign-in task if you switched Start with Windows on).
 3. Check search, filters, thumbnails, Ctrl + scroll, preview pane, duplicate scan, Settings and the menu bar on the built executable.
 4. Update `CHANGELOG.md`, bump the version in `Cargo.toml` (workspace), `src-tauri/tauri.conf.json` and `ui/package.json`.
 5. Tag `vX.Y.Z` and push the tag; the release workflow builds the installer, the portable executable and `SHA256SUMS.txt`. Download them, verify the hashes, and smoke-test the portable executable.

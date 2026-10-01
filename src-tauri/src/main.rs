@@ -1,12 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod menu;
+mod quick;
 mod settings;
 mod thumb;
 
 use buster_core::DupOpts;
 use buster_engine::{
-    filetime_to_unix_ms, DriveConfig, Engine, Filters, Row, Session, SortKey, Status, VolumeInfo,
+    count_matches, facets_of, filetime_to_unix_ms, DriveConfig, Engine, EngineOptions, Filters,
+    Row, Session, SortKey, Status, VolumeInfo,
 };
 use serde::Serialize;
 use std::os::windows::process::CommandExt;
@@ -27,6 +30,7 @@ struct AppState {
     session: Mutex<Option<(u64, Session)>>,
     settings: Mutex<settings::Settings>,
     dups: Mutex<Option<DupSession>>,
+    quick: quick::Quick,
 }
 
 #[derive(Serialize)]
@@ -121,6 +125,62 @@ fn search(
     })
 }
 
+#[derive(serde::Deserialize)]
+struct Variant {
+    query: String,
+    filters: Filters,
+}
+
+/// How many files each of a few queries would match, without touching the current search. The UI uses it to say
+/// what would help when a search finds nothing.
+#[tauri::command(async)]
+fn probe(state: State<'_, AppState>, variants: Vec<Variant>) -> Result<Vec<usize>, String> {
+    if variants.len() > 16 {
+        return Err("too many variants".into());
+    }
+    let gen = state.engine.generation().ok_or("Index is not ready yet")?;
+    variants
+        .iter()
+        .map(|v| {
+            validate_query(&v.query)?;
+            if v.filters.exts.len() > 200 || v.filters.exts.iter().any(|e| e.len() > 16) {
+                return Err("too many or too long extensions".into());
+            }
+            Ok(count_matches(&gen, &v.query, &v.filters))
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FacetsDto {
+    total: usize,
+    folders: Vec<(String, usize)>,
+    kinds: Vec<(u8, usize)>,
+    years: Vec<(i32, usize)>,
+}
+
+/// Where the matches of a search are, what they are and when they changed, for narrowing it down.
+#[tauri::command(async)]
+fn facets(
+    state: State<'_, AppState>,
+    query: String,
+    filters: Filters,
+) -> Result<FacetsDto, String> {
+    validate_query(&query)?;
+    if filters.exts.len() > 200 || filters.exts.iter().any(|e| e.len() > 16) {
+        return Err("too many or too long extensions".into());
+    }
+    let gen = state.engine.generation().ok_or("Index is not ready yet")?;
+    let f = facets_of(&gen, &query, &filters);
+    Ok(FacetsDto {
+        total: f.total,
+        folders: f.folders,
+        kinds: f.kinds,
+        years: f.years,
+    })
+}
+
 #[tauri::command(async)]
 fn search_page(
     state: State<'_, AppState>,
@@ -205,6 +265,119 @@ fn drive_config(s: &settings::Settings) -> DriveConfig {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DriveDto {
+    letter: String,
+    label: String,
+    fs: String,
+    kind: String,
+}
+
+/// Drives that are plugged in right now, for the setup screen (the engine is not running yet on first start).
+#[tauri::command(async)]
+fn list_drives() -> Vec<DriveDto> {
+    buster_walk::drives()
+        .into_iter()
+        .map(|d| DriveDto {
+            letter: format!("{}:", d.letter as char),
+            label: d.label,
+            fs: d.fs,
+            kind: match d.kind {
+                buster_walk::DriveKind::Fixed => "fixed",
+                buster_walk::DriveKind::Removable => "removable",
+                buster_walk::DriveKind::Remote => "network",
+            }
+            .into(),
+        })
+        .collect()
+}
+
+/// Documents, Desktop, Downloads, ... for one-click adding in the setup screen.
+#[tauri::command(async)]
+fn known_folders() -> Vec<(String, String)> {
+    buster_thumb::known_folders()
+}
+
+/// Native "choose a folder" dialog. The UI gets a path back only because the user picked it.
+#[tauri::command(async)]
+fn pick_folder(window: tauri::WebviewWindow, title: String) -> Option<String> {
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    buster_thumb::pick_folder(owner, &title.chars().take(80).collect::<String>())
+}
+
+/// First-run setup finished (or skipped): save the choices and start indexing.
+#[tauri::command]
+fn finish_setup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: settings::Settings,
+) -> Result<settings::Settings, String> {
+    let mut clean = settings;
+    clean.setup_done = true;
+    let clean = clean.sanitize();
+    settings::save(&clean)?;
+    *state.settings.lock().unwrap() = clean.clone();
+    state
+        .engine
+        .begin(drive_config(&clean), clean.scope_rules());
+    let _ = register_hotkey(&app, &clean.general.hotkey);
+    let _ = app.emit("settings-changed", &clean);
+    Ok(clean)
+}
+
+/// Create or remove the sign-in task. Separate from `set_settings` so a failure can be shown to the user.
+#[tauri::command(async)]
+fn apply_autostart(enable: bool, minimized: bool) -> Result<(), String> {
+    autostart::set(enable, minimized)
+}
+
+/// Register (or clear, with an empty string) the global shortcut that shows the window.
+#[tauri::command]
+fn apply_hotkey(app: AppHandle, hotkey: String) -> Result<(), String> {
+    if !settings::HOTKEYS.contains(&hotkey.as_str()) {
+        return Err("Unknown shortcut".into());
+    }
+    let r = register_hotkey(&app, &hotkey);
+    if r.is_err() {
+        // registering clears the old shortcut first; put the saved one back
+        let saved = app
+            .state::<AppState>()
+            .settings
+            .lock()
+            .unwrap()
+            .general
+            .hotkey
+            .clone();
+        let _ = register_hotkey(&app, &saved);
+    }
+    r
+}
+
+fn register_hotkey(app: &AppHandle, spec: &str) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    if spec.is_empty() {
+        return Ok(());
+    }
+    let sc: Shortcut = spec
+        .replace("Win", "Super")
+        .parse()
+        .map_err(|e| format!("{e}"))?;
+    gs.on_shortcut(sc, |app, _s, ev| {
+        if ev.state() == ShortcutState::Pressed {
+            quick::hotkey(app);
+        }
+    })
+    .map_err(|_| "Another program already uses this shortcut".to_string())
+}
+
+fn close_to_tray(app: &AppHandle) -> bool {
+    app.try_state::<AppState>()
+        .is_some_and(|s| s.settings.lock().unwrap().general.close_to_tray)
+}
+
 #[tauri::command]
 fn get_volumes(state: State<'_, AppState>) -> Vec<VolumeInfo> {
     state.engine.volumes()
@@ -226,6 +399,9 @@ fn set_settings(
     settings::save(&clean)?;
     *state.settings.lock().unwrap() = clean.clone();
     state.engine.set_drive_config(drive_config(&clean));
+    if clean.setup_done {
+        state.engine.set_rules(clean.scope_rules()); // rescans only when the folder rules really changed
+    }
     let _ = app.emit("settings-changed", &clean);
     Ok(clean)
 }
@@ -628,12 +804,14 @@ fn relaunch_elevated(app: AppHandle) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
     let (verb, file) = (wide("runas"), wide(&exe.to_string_lossy()));
+    // the new copy waits for this one to exit (see `wait_for_parent`)
+    let params = wide(&format!("{AFTER_EXIT} {}", std::process::id()));
     let r = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb.as_ptr(),
             file.as_ptr(),
-            std::ptr::null(),
+            params.as_ptr(),
             std::ptr::null(),
             1,
         )
@@ -650,6 +828,9 @@ fn show_main(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        // Windows may refuse to move focus to a program that is not in front; this still lifts the window above the others
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_always_on_top(false);
     }
 }
 
@@ -705,8 +886,44 @@ fn thumb_protocol(
     });
 }
 
+const AFTER_EXIT: &str = "--after-exit";
+
+/// A copy started by "Restart as administrator" waits for the copy that asked for it to exit, so the single-instance
+/// check does not take that one for a second running copy and quit.
+fn wait_for_parent() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    let args: Vec<String> = std::env::args().collect();
+    let Some(pid) = args
+        .iter()
+        .position(|a| a == AFTER_EXIT)
+        .and_then(|i| args.get(i + 1))
+        .and_then(|p| p.parse::<u32>().ok())
+    else {
+        return;
+    };
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            WaitForSingleObject(h, 10_000);
+            CloseHandle(h);
+        }
+    }
+}
+
 fn main() {
+    wait_for_parent();
     tauri::Builder::default()
+        // starting Buster again (shortcut, Start menu) brings the running one to the front instead of opening a second index
+        .plugin(tauri_plugin_single_instance::init(
+            |app, args, _cwd| match quick::request(&args) {
+                Some(q) => quick::show(app, q),
+                None => show_main(app),
+            },
+        ))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("bthumb", |ctx, request, responder| {
             thumb_protocol(ctx.app_handle(), request, responder)
         })
@@ -724,7 +941,13 @@ fn main() {
             let initial = settings::load();
             let vol_handle = app.handle().clone();
             let engine = Engine::start(
-                drive_config(&initial),
+                EngineOptions {
+                    drives: drive_config(&initial),
+                    rules: initial.scope_rules(),
+                    cache_path: Some(settings::cache_path()),
+                    app_version: env!("CARGO_PKG_VERSION").into(),
+                    wait_for_setup: !initial.setup_done,
+                },
                 move |s| {
                     let _ = handle.emit("engine-status", s);
                 },
@@ -741,16 +964,29 @@ fn main() {
                 session: Mutex::new(None),
                 settings: Mutex::new(initial),
                 dups: Mutex::new(None),
+                quick: quick::Quick::default(),
             });
             app.set_menu(menu::build(app.handle())?)?;
+            {
+                let st = app.state::<AppState>();
+                let hotkey = st.settings.lock().unwrap().general.hotkey.clone();
+                if !hotkey.is_empty() {
+                    let _ = register_hotkey(app.handle(), &hotkey);
+                }
+            }
 
             if let Some(w) = app.get_webview_window("main") {
                 let _ = window_vibrancy::apply_mica(&w, None); // Windows 11 only; silently plain on older builds
+                                                               // the window is created hidden so a start at sign-in never flashes it
+                if !std::env::args().any(|a| a == "--background") {
+                    let _ = w.show();
+                }
             }
 
             let show = MenuItem::with_id(app, "show", "Show Buster", true, None::<&str>)?;
+            let quick = MenuItem::with_id(app, "quick", "Quick search", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Buster", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &quick, &quit])?;
             TrayIconBuilder::new()
                 .icon(
                     app.default_window_icon()
@@ -762,6 +998,7 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "show" => show_main(app),
+                    "quick" => quick::show(app, None),
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -776,6 +1013,9 @@ fn main() {
                     }
                 })
                 .build(app)?;
+            if let Some(q) = quick::request(&std::env::args().collect::<Vec<_>>()) {
+                quick::show(app.handle(), q);
+            }
             Ok(())
         })
         .on_menu_event(|app, e| {
@@ -786,24 +1026,33 @@ fn main() {
                 if let Some(s) = app.try_state::<AppState>() {
                     s.engine.rescan();
                 }
+            } else if id == "quick" {
+                quick::show(app, None);
             } else if id == "settings_folder" {
                 let _ = open_settings_folder();
             } else {
                 let _ = app.emit("menu", id); // the UI owns view state
             }
         })
-        .on_window_event(|w, e| {
-            if let tauri::WindowEvent::Destroyed = e {
-                if let Some(s) = w.app_handle().try_state::<AppState>() {
-                    s.engine.stop();
+        .on_window_event(|w, e| match e {
+            tauri::WindowEvent::CloseRequested { api, .. } if w.label() == "main" => {
+                if close_to_tray(w.app_handle()) {
+                    api.prevent_close(); // keep running in the tray; "Quit" in the tray menu really exits
+                    let _ = w.hide();
                 }
             }
+            tauri::WindowEvent::Focused(false) if w.label() == quick::LABEL => {
+                quick::lost_focus(w.app_handle());
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
             get_status,
             search,
             search_page,
+            probe,
+            facets,
             reveal,
             open_item,
             relaunch_elevated,
@@ -819,8 +1068,27 @@ fn main() {
             verify_duplicates,
             trash_duplicates,
             dup_reveal,
-            dup_open
+            dup_open,
+            quick::quick_search,
+            quick::quick_act,
+            quick::quick_take,
+            quick::quick_hide,
+            quick::quick_resize,
+            quick::quick_to_main,
+            list_drives,
+            known_folders,
+            pick_folder,
+            finish_setup,
+            apply_autostart,
+            apply_hotkey
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Buster");
+        .build(tauri::generate_context!())
+        .expect("error while building Buster")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(s) = app.try_state::<AppState>() {
+                    s.engine.shutdown(); // stops the watchers and saves the index so the next start is instant
+                }
+            }
+        });
 }

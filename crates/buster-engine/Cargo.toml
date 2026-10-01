@@ -13,3 +13,4 @@ buster-core = { path = "../buster-core" }
 buster-ntfs = { path = "../buster-ntfs" }
 buster-walk = { path = "../buster-walk" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"

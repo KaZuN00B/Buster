@@ -28,7 +28,7 @@ export function KineticHeading({ text, as: Tag = 'h1' }: { text: string; as?: 'h
   );
 }
 
-function Logo() {
+export function Logo() {
   // eslint-disable-next-line @next/next/no-img-element
   return <img className="logo" src="/buster-mark.svg" alt="" />;
 }
@@ -44,8 +44,8 @@ export function FirstRun({ status }: { status: Status }) {
         {scanning ? (
           <>
             <p>
-              Reading the file table of <b>{status.volume}</b>
-              {status.volumesTotal > 1 ? ` (volume ${status.volumesDone + 1} of ${status.volumesTotal})` : ''}.
+              Indexing <b>{status.volume}</b>
+              {status.volumesTotal > 1 ? ` (drive ${status.volumesDone + 1} of ${status.volumesTotal})` : ''}.
             </p>
             <div className="bar" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
               <div style={{ width: `${pct}%`, transition: `width ${motion.fast}s` }} />
@@ -53,7 +53,7 @@ export function FirstRun({ status }: { status: Status }) {
             <p>
               {formatInt(status.done)} of about {formatInt(status.total)} records · {pct}%
             </p>
-            <p>Search opens as soon as this finishes. It only takes a few seconds.</p>
+            <p>This happens once. Next time Buster opens instantly and only catches up on what changed.</p>
           </>
         ) : (
           <p>Starting up…</p>

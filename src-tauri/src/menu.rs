@@ -60,6 +60,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .separator()
         .item(&accel("file_types", "File &types", "CmdOrCtrl+T")?)
         .item(&accel("settings", "&Settings", "CmdOrCtrl+,")?)
+        .item(&item("setup", "Setup &wizard…")?)
         .build()?;
 
     let help = SubmenuBuilder::new(app, "&Help")

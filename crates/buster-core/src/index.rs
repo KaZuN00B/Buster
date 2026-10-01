@@ -3,7 +3,9 @@
 
 use crate::{fold, Builder, FileRecord, Snapshot, ATTR_DIR, NO_PARENT};
 mod dups;
+mod scope;
 pub use dups::{DupFile, DupGroup, DupOpts, DupResult};
+pub use scope::{scope_key, ScopeDelta, ScopeRules, ScopeState};
 
 use arc_swap::ArcSwap;
 use std::collections::HashMap;
@@ -53,6 +55,51 @@ impl OwnedRecord {
     }
 }
 
+/// Search words: separated by whitespace, except inside double quotes, which keep a phrase together (the quotes are
+/// dropped). An unclosed quote runs to the end.
+fn split_terms(s: &str) -> Vec<String> {
+    let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+    for c in s.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Where a set of matches lives, what it is and when it changed. Counts are exact; the lists are the biggest groups.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Facets {
+    pub total: usize,
+    /// Folders that directly contain the most matches, with their full paths.
+    pub folders: Vec<(String, usize)>,
+    /// File kinds (see `kind`) with their counts, biggest first.
+    pub kinds: Vec<(u8, usize)>,
+    /// Calendar years of the last change, newest first.
+    pub years: Vec<(i32, usize)>,
+}
+
+/// Calendar year of a Windows FILETIME (100 ns steps since 1601-01-01).
+fn year_of(filetime: u64) -> i32 {
+    // days since 1970-01-01, then Howard Hinnant's civil-from-days
+    let z = (filetime / 864_000_000_000) as i64 - 134_774 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let month = (5 * doy + 2) / 153;
+    (yoe + era * 400 + i64::from(month >= 10)) as i32
+}
+
 /// All current names of one file id. Empty vec = file deleted.
 pub type Change = ((u8, u64), Vec<OwnedRecord>);
 
@@ -72,6 +119,15 @@ pub struct Query {
     /// Modified-time range as Windows FILETIME.
     min_mtime: u64,
     max_mtime: u64,
+    /// Skip records with the hidden or system attribute.
+    hide_hidden: bool,
+    /// Created-time range as Windows FILETIME.
+    min_ctime: u64,
+    max_ctime: u64,
+    /// Attribute bits that must all be set, of which at least one must be set (0 = no rule), and none of which may be set.
+    attr_all: u32,
+    attr_any: u32,
+    attr_none: u32,
 }
 
 impl Query {
@@ -85,12 +141,18 @@ impl Query {
             max_size: u64::MAX,
             min_mtime: 0,
             max_mtime: u64::MAX,
+            hide_hidden: false,
+            min_ctime: 0,
+            max_ctime: u64::MAX,
+            attr_all: 0,
+            attr_any: 0,
+            attr_none: 0,
         };
-        for t in s.split_whitespace() {
+        for t in split_terms(s) {
             if t.contains(['\\', '/']) {
                 q.path_terms.push(fold(&t.replace('/', "\\")));
             } else {
-                q.name_terms.push(fold(t));
+                q.name_terms.push(fold(&t));
             }
         }
         q
@@ -125,15 +187,51 @@ impl Query {
         self
     }
 
-    fn has_ranges(&self) -> bool {
+    /// Hide files and folders marked hidden or system (attribute bits 0x2 and 0x4).
+    pub fn with_hide_hidden(mut self, hide: bool) -> Query {
+        self.hide_hidden = hide;
+        self
+    }
+
+    /// Keep only records created in [after, before] (Windows FILETIME).
+    pub fn with_created_range(mut self, after: Option<u64>, before: Option<u64>) -> Query {
+        self.min_ctime = after.unwrap_or(0);
+        self.max_ctime = before.unwrap_or(u64::MAX);
+        self
+    }
+
+    /// Attribute rules on the raw file attribute bits: all of `all`, at least one of `any` (0 = no rule), none of `none`.
+    pub fn with_attrs(mut self, all: u32, any: u32, none: u32) -> Query {
+        self.attr_all = all;
+        self.attr_any = any;
+        self.attr_none = none;
+        self
+    }
+
+    /// Any restriction on a record beyond its name and path.
+    fn has_record_filters(&self) -> bool {
         self.min_size > 0
             || self.max_size < u64::MAX
             || self.min_mtime > 0
             || self.max_mtime < u64::MAX
+            || self.min_ctime > 0
+            || self.max_ctime < u64::MAX
+            || self.hide_hidden
+            || self.attr_all != 0
+            || self.attr_any != 0
+            || self.attr_none != 0
     }
 
     /// Type, size and date filters for record `i` of `s`.
     pub(crate) fn record_ok(&self, s: &Snapshot, i: u32) -> bool {
+        let a = s.attrs[i as usize];
+        if (self.hide_hidden && a & 0x6 != 0)
+            || a & self.attr_none != 0
+            || a & self.attr_all != self.attr_all
+            || (self.attr_any != 0 && a & self.attr_any == 0)
+        {
+            return false;
+        }
         let kind = s.kind[i as usize];
         if !self.type_ok(kind, s.folded_name(i)) {
             return false;
@@ -147,6 +245,12 @@ impl Query {
         if self.min_mtime > 0 || self.max_mtime < u64::MAX {
             let m = s.mtime[i as usize];
             if m < self.min_mtime || m > self.max_mtime {
+                return false;
+            }
+        }
+        if self.min_ctime > 0 || self.max_ctime < u64::MAX {
+            let c = s.ctime[i as usize];
+            if c < self.min_ctime || c > self.max_ctime {
                 return false;
             }
         }
@@ -170,7 +274,7 @@ impl Query {
             && self.path_terms.is_empty()
             && self.kinds == 0
             && self.exts.is_empty()
-            && !self.has_ranges()
+            && !self.has_record_filters()
     }
 
     /// No text terms: the result is "everything of these kinds", which can be listed in name order without scanning.
@@ -185,6 +289,52 @@ impl Query {
             .max_by_key(|t| t.len())
             .map_or(&[], |t| t.as_slice())
     }
+}
+
+/// Folders whose files are rarely what a person is looking for. They rank after everything else of the same match quality.
+const RANK_SKIP_NAMES: [&str; 7] = [
+    "node_modules",
+    ".git",
+    "__pycache__",
+    ".cache",
+    "$recycle.bin",
+    "appdata",
+    "system volume information",
+];
+const RANK_SKIP_ROOT: [&str; 5] = [
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "recovery",
+];
+
+/// How well a case-folded `name` matches a case-folded `term`: 0 = the name without its extension is the term,
+/// 1 = the name starts with it, 2 = it starts a word, 3 = it occurs inside a word.
+fn match_class(name: &[u8], term: &[u8]) -> u8 {
+    let stem = name
+        .iter()
+        .rposition(|&c| c == b'.')
+        .filter(|&p| p > 0)
+        .unwrap_or(name.len());
+    if name == term || &name[..stem] == term {
+        return 0;
+    }
+    let mut best = 3;
+    for pos in memchr::memmem::find_iter(name, term) {
+        let c = if pos == 0 {
+            1
+        } else if name[pos - 1] < 0x80 && !name[pos - 1].is_ascii_alphanumeric() {
+            2
+        } else {
+            3
+        };
+        best = best.min(c);
+        if best == 1 {
+            break;
+        }
+    }
+    best
 }
 
 pub struct Generation {
@@ -251,6 +401,132 @@ impl Generation {
     pub fn attrs(&self, g: u32) -> u32 {
         let (s, i) = self.parts(g);
         s.attrs[i as usize]
+    }
+
+    /// Relevance order for the matches `ids` of query `q`: match quality first, then files outside system and cache
+    /// folders, shorter names (without the extension), newer files. Each entry packs its sort key above the id, so sorting the numbers
+    /// sorts the matches (lower is better).
+    pub fn rank(&self, q: &Query, ids: &[u32]) -> Vec<u64> {
+        let skip: Vec<Vec<u8>> = RANK_SKIP_NAMES.iter().map(|s| fold(s)).collect();
+        let root_skip: Vec<Vec<u8>> = RANK_SKIP_ROOT.iter().map(|s| fold(s)).collect();
+        let mut memo = HashMap::new();
+        ids.iter()
+            .map(|&g| {
+                let name = self.folded_name(g);
+                let class = q
+                    .name_terms
+                    .iter()
+                    .map(|t| match_class(name, t))
+                    .max()
+                    .unwrap_or(0);
+                let system = self
+                    .parent_of(g)
+                    .is_some_and(|p| self.dir_skipped(p, &skip, &root_skip, &mut memo, 0));
+                // days since 2000 (FILETIME counts 100 ns from 1601), capped at 16 bits
+                let days = (self.mtime(g) / 864_000_000_000)
+                    .saturating_sub(145_731)
+                    .min(0xFFFF);
+                let stem = name
+                    .iter()
+                    .rposition(|&c| c == b'.')
+                    .filter(|&p| p > 0)
+                    .unwrap_or(name.len());
+                let key = (class as u64) << 25
+                    | (system as u64) << 24
+                    | (stem.min(255) as u64) << 16
+                    | (0xFFFF - days);
+                key << 32 | g as u64
+            })
+            .collect()
+    }
+
+    /// The best `k` matches of `q` in `rank` order without ranking every match. The names that start with the first
+    /// search word are the best matches (class 0 or 1), so when at least `k` of them satisfy the whole query they
+    /// are exactly the top `k`. None when there are fewer: rank everything instead.
+    pub fn rank_top(&self, q: &Query, k: usize) -> Option<Vec<u32>> {
+        let first = q.name_terms.first()?;
+        let prefix = std::str::from_utf8(first).ok()?;
+        let nb = self.nb();
+        let mut cand: Vec<u32> = self
+            .base
+            .prefix(prefix)
+            .iter()
+            .copied()
+            .filter(|&i| !self.is_dead(i))
+            .collect();
+        cand.extend(
+            (0..self.overlay.len() as u32)
+                .filter(|&j| self.overlay.folded_name(j).starts_with(first))
+                .map(|j| nb + j),
+        );
+        let driver = q.driver();
+        cand.retain(|&g| self.verify(q, driver, g));
+        let mut keys = self.rank(q, &cand);
+        // the match class sits in bits 57 and 58 of a packed key
+        if keys.iter().filter(|&&v| (v >> 57) & 3 <= 1).count() < k {
+            return None;
+        }
+        keys.sort_unstable();
+        Some(keys.into_iter().take(k).map(|v| v as u32).collect())
+    }
+
+    /// The folders, kinds and years of the matches `ids`; at most `top` folders and years are listed.
+    pub fn facets(&self, ids: &[u32], top: usize) -> Facets {
+        let mut dirs: HashMap<u32, usize> = HashMap::new();
+        let mut kinds = [0usize; 256];
+        let mut years: HashMap<i32, usize> = HashMap::new();
+        for &g in ids {
+            if let Some(p) = self.parent_of(g) {
+                *dirs.entry(p).or_default() += 1;
+            }
+            kinds[self.kind(g) as usize] += 1;
+            let m = self.mtime(g);
+            if m > 0 {
+                *years.entry(year_of(m)).or_default() += 1;
+            }
+        }
+        let mut dirs: Vec<(u32, usize)> = dirs.into_iter().collect();
+        dirs.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut kinds: Vec<(u8, usize)> = (0..=255u8)
+            .map(|k| (k, kinds[k as usize]))
+            .filter(|&(_, c)| c > 0)
+            .collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1));
+        let mut years: Vec<(i32, usize)> = years.into_iter().collect();
+        years.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        years.truncate(top);
+        Facets {
+            total: ids.len(),
+            folders: dirs
+                .into_iter()
+                .take(top)
+                .map(|(g, c)| (self.path(g), c))
+                .collect(),
+            kinds,
+            years,
+        }
+    }
+
+    /// Number of live records per volume (drive letter).
+    pub fn volume_counts(&self) -> HashMap<u8, u64> {
+        let mut m: HashMap<u8, u64> = HashMap::new();
+        for g in 0..(self.nb() as usize + self.overlay.len()) as u32 {
+            if g < self.nb() && self.is_dead(g) {
+                continue;
+            }
+            *m.entry(self.volume(g)).or_default() += 1;
+        }
+        m
+    }
+
+    /// Names of base records that start with `prefix` (test helper and simple prefix lookup).
+    pub fn prefix_names(&self, prefix: &str) -> Vec<String> {
+        self.base
+            .prefix(prefix)
+            .iter()
+            .filter(|&&i| !self.is_dead(i))
+            .map(|&i| self.base.name(i).to_string())
+            .collect()
     }
 
     pub fn kind(&self, g: u32) -> u8 {
@@ -527,6 +803,11 @@ impl Generation {
             + self.overlay.scan_count(d, &|i| check(nb + i))
     }
 
+    /// The live state (base plus overlay) as one fresh snapshot, ready to be saved to disk.
+    pub fn to_snapshot(&self) -> Snapshot {
+        self.rebuild_with(&[], &[])
+    }
+
     /// Push every live record of the volumes not in `drop` into `b`. Names are borrowed from this generation, so
     /// copying 1M+ records allocates no strings.
     pub fn push_live_except(&self, drop: &[u8], b: &mut Builder) {
@@ -678,22 +959,61 @@ impl Index {
 
     /// Replace all records of one volume (drive plugged in, rescanned or removed with an empty list) without
     /// touching the others. Holds the writer lock, so concurrent journal batches wait instead of being lost.
-    pub fn replace_volume(&self, volume: u8, records: Vec<OwnedRecord>) {
+    /// With `scope`, the new records are filtered by the rules in the same atomic swap.
+    pub fn replace_volume(
+        &self,
+        volume: u8,
+        records: Vec<OwnedRecord>,
+        scope: Option<&ScopeRules>,
+    ) -> ScopeDelta {
         let mut pending = self.pending.lock().unwrap();
-        let snap = self.cur.load().rebuild_with(&[volume], &records);
+        let mut snap = self.cur.load().rebuild_with(&[volume], &records);
+        let mut delta = ScopeDelta::default();
+        if let Some(r) = scope.filter(|r| !r.is_default() && !records.is_empty()) {
+            let g = build_generation(Arc::new(snap), &HashMap::new());
+            let (b, d) = g.scoped(r, &[volume]);
+            snap = b.finish();
+            delta = d;
+        }
         pending.clear();
         self.cur
             .store(Arc::new(build_generation(Arc::new(snap), &pending)));
+        delta
     }
 
     /// `b` holds freshly scanned records for the volumes in `replace`; every other volume is carried over from the
     /// live index. Used when the NTFS volumes are rescanned while walked drives (USB, network) stay in place.
-    pub fn rebase_builder(&self, mut b: Builder, replace: &[u8]) {
+    /// With `scope`, the rescanned volumes are filtered by the rules in the same atomic swap.
+    pub fn rebase_builder(
+        &self,
+        mut b: Builder,
+        replace: &[u8],
+        scope: Option<&ScopeRules>,
+    ) -> ScopeDelta {
         let mut pending = self.pending.lock().unwrap();
         self.cur.load().push_live_except(replace, &mut b);
+        let mut snap = b.finish();
+        let mut delta = ScopeDelta::default();
+        if let Some(r) = scope.filter(|r| !r.is_default() && !replace.is_empty()) {
+            let g = build_generation(Arc::new(snap), &HashMap::new());
+            let (nb, d) = g.scoped(r, replace);
+            snap = nb.finish();
+            delta = d;
+        }
+        pending.clear();
+        self.cur
+            .store(Arc::new(build_generation(Arc::new(snap), &pending)));
+        delta
+    }
+
+    /// Apply scope rules to volumes that are already in the index (used by tests and when rules change).
+    pub fn scope_in_place(&self, rules: &ScopeRules, volumes: &[u8]) -> ScopeDelta {
+        let mut pending = self.pending.lock().unwrap();
+        let (b, delta) = self.cur.load().scoped(rules, volumes);
         pending.clear();
         self.cur
             .store(Arc::new(build_generation(Arc::new(b.finish()), &pending)));
+        delta
     }
 
     /// Replace everything with a freshly scanned snapshot (re-baseline after journal invalidation).
@@ -809,6 +1129,69 @@ mod tests {
         assert_eq!(names(&g, "users\\admin\\ .pdf"), vec!["report.pdf"]);
         assert_eq!(names(&g, "nothere\\ .pdf"), Vec::<String>::new());
         assert_eq!(g.search_first(&Query::parse(""), 100).len(), 5);
+    }
+
+    #[test]
+    fn facets_count_folders_kinds_and_years() {
+        // 2020-06-15 and 2024-01-02 as FILETIMEs
+        let ft = |days_since_1601: u64| days_since_1601 * 864_000_000_000;
+        assert_eq!(year_of(ft(134_774)), 1970);
+        assert_eq!(year_of(ft(134_774 + 18_428)), 2020); // 2020-06-15
+        assert_eq!(year_of(ft(134_774 + 19_724)), 2024); // 2024-01-02
+        assert_eq!(year_of(ft(134_774 + 19_722)), 2023); // 2023-12-31
+        let idx = Index::new(base());
+        let mk = |id: u64, parent: u64, name: &str, mtime: u64| OwnedRecord {
+            mtime,
+            ..rec(id, parent, name, 0)
+        };
+        idx.apply(vec![
+            ((b'C', 50), vec![mk(50, 11, "a.pdf", ft(134_774 + 18_428))]),
+            ((b'C', 51), vec![mk(51, 11, "b.pdf", ft(134_774 + 19_724))]),
+            ((b'C', 52), vec![mk(52, 10, "c.jpg", ft(134_774 + 19_724))]),
+            ((b'C', 53), vec![mk(53, 10, "d.pdf", 0)]),
+        ]);
+        let g = idx.load();
+        let ids = g.search_first(&Query::parse("."), usize::MAX);
+        let f = g.facets(&ids, 5);
+        assert_eq!(f.total, ids.len());
+        // report.pdf and notes.txt (base) + a.pdf and b.pdf (overlay) sit in Admin; c.jpg and d.pdf in Users
+        assert_eq!(f.folders[0], ("C:\\Users\\Admin".to_string(), 4));
+        assert_eq!(f.folders[1], ("C:\\Users".to_string(), 2));
+        assert_eq!(
+            f.years,
+            vec![(2024, 2), (2020, 1)],
+            "newest first, files without a date are left out"
+        );
+        let pdf = f.kinds.iter().find(|k| k.0 == crate::kind::PDF).unwrap();
+        assert_eq!(pdf.1, 4, "report.pdf, a.pdf, b.pdf, d.pdf");
+        assert!(
+            f.kinds.windows(2).all(|w| w[0].1 >= w[1].1),
+            "biggest first"
+        );
+    }
+
+    #[test]
+    fn quotes_keep_a_phrase_together() {
+        assert_eq!(split_terms("a  \"b c\" d"), vec!["a", "b c", "d"]);
+        assert_eq!(split_terms("\"\\my docs\\\" x"), vec!["\\my docs\\", "x"]);
+        assert_eq!(split_terms("  \"open end"), vec!["open end"]);
+        assert!(split_terms("\"\"  ").is_empty());
+        let idx = Index::new(base());
+        idx.apply(vec![
+            ((b'C', 40), vec![rec(40, 11, "annual report.docx", 0)]),
+            ((b'C', 41), vec![rec(41, 11, "report annual.docx", 0)]),
+        ]);
+        let g = idx.load();
+        assert_eq!(
+            names(&g, "annual report"),
+            vec!["annual report.docx", "report annual.docx"],
+            "two words, any order"
+        );
+        assert_eq!(
+            names(&g, "\"annual report\""),
+            vec!["annual report.docx"],
+            "one phrase"
+        );
     }
 
     #[test]
@@ -936,7 +1319,7 @@ mod tests {
             usb(100, "Photos", 5, ATTR_DIR),
             usb(101, "beach.jpg", 100, 0),
         ];
-        idx.replace_volume(b'E', files);
+        idx.replace_volume(b'E', files, None);
         let g = idx.load();
         assert_eq!(g.len(), 5 + 3);
         let hit = g.search_first(&Query::parse("beach"), 1)[0];
@@ -952,13 +1335,14 @@ mod tests {
         idx.replace_volume(
             b'E',
             vec![usb(5, ".", 5, ATTR_DIR), usb(200, "new.txt", 5, 0)],
+            None,
         );
         let g = idx.load();
         assert_eq!(g.len(), 4 + 2, "C lost notes.txt, E has 2 records");
         assert_eq!(g.search_count(&Query::parse("beach")), 0);
         assert_eq!(g.search_count(&Query::parse("new.txt")), 1);
         // unplugged: drive removed, C: unaffected
-        idx.replace_volume(b'E', vec![]);
+        idx.replace_volume(b'E', vec![], None);
         let g = idx.load();
         assert_eq!(g.len(), 4);
         assert_eq!(g.search_count(&Query::parse("report")), 1);
@@ -980,6 +1364,7 @@ mod tests {
                 },
                 usb,
             ],
+            None,
         );
         // C: is rescanned and now contains different files; E: must survive untouched
         let mut b = Builder::default();
@@ -990,7 +1375,7 @@ mod tests {
         ] {
             b.push(&r.as_ref());
         }
-        idx.rebase_builder(b, &[b'C']);
+        idx.rebase_builder(b, &[b'C'], None);
         let g = idx.load();
         assert_eq!(g.search_count(&Query::parse("keep-me")), 1);
         assert_eq!(
@@ -1006,6 +1391,39 @@ mod tests {
             g.path(g.search_first(&Query::parse("keep-me"), 1)[0]),
             "E:\\keep-me.txt"
         );
+    }
+
+    #[test]
+    fn snapshot_round_trips_through_bytes_and_rejects_damage() {
+        let idx = Index::new(base());
+        idx.apply(vec![
+            ((b'C', 90), vec![rec(90, 11, "added later.txt", 0)]),
+            ((b'C', 13), vec![]),
+        ]);
+        let snap = idx.load().to_snapshot();
+        let mut bytes = Vec::new();
+        snap.write_to(&mut bytes).unwrap();
+        let back = Snapshot::read_from(&mut bytes.as_slice()).unwrap();
+        let loaded = Index::new(back).load();
+        assert_eq!(loaded.len(), snap.len());
+        assert_eq!(
+            loaded.path(loaded.search_first(&Query::parse("added later"), 1)[0]),
+            "C:\\Users\\Admin\\added later.txt"
+        );
+        assert_eq!(
+            loaded.search_count(&Query::parse("notes")),
+            0,
+            "deleted file stayed deleted"
+        );
+        assert_eq!(loaded.prefix_names("rep"), vec!["report.pdf"]);
+        // truncated and corrupted files are errors, not panics
+        assert!(Snapshot::read_from(&mut &bytes[..bytes.len() / 2]).is_err());
+        let mut broken = bytes.clone();
+        for b in broken.iter_mut().take(8) {
+            *b = 0xFF; // the first array's length field
+        }
+        assert!(Snapshot::read_from(&mut broken.as_slice()).is_err());
+        assert!(Snapshot::read_from(&mut &b""[..]).is_err());
     }
 
     #[test]
@@ -1068,6 +1486,127 @@ mod tests {
         idx.apply(vec![((b'C', 30), vec![rec(30, 11, "holiday.JPG", 0)])]);
         let g = idx.load();
         assert_eq!(g.search_count(&Query::parse("").with_kinds(bit(IMAGE))), 1);
+    }
+
+    #[test]
+    fn created_attribute_and_hidden_filters() {
+        let idx = Index::new(base());
+        let mk = |id: u64, name: &str, ctime: u64, attrs: u32| OwnedRecord {
+            ctime,
+            ..rec(id, 11, name, attrs)
+        };
+        idx.apply(vec![
+            ((b'C', 80), vec![mk(80, "old.dat", 100, 0)]),
+            ((b'C', 81), vec![mk(81, "new.dat", 300, 0x2)]), // hidden
+            ((b'C', 82), vec![mk(82, "cloud.dat", 300, 0x40_0000)]), // recall on data access
+            ((b'C', 83), vec![mk(83, "ro.dat", 200, 0x1 | 0x20)]), // read-only + archive
+        ]);
+        let g = idx.load();
+        let n = |q: Query| g.search_count(&q);
+        assert_eq!(n(Query::parse(".dat")), 4);
+        assert_eq!(
+            n(Query::parse(".dat").with_created_range(Some(150), None)),
+            3
+        );
+        assert_eq!(
+            n(Query::parse(".dat").with_created_range(None, Some(150))),
+            1
+        );
+        let cloud = 0x40_0000 | 0x4_0000 | 0x1000;
+        assert_eq!(
+            n(Query::parse(".dat").with_attrs(0x1, 0, 0)),
+            1,
+            "read-only"
+        );
+        assert_eq!(
+            n(Query::parse(".dat").with_attrs(0, cloud, 0)),
+            1,
+            "cloud-only"
+        );
+        assert_eq!(
+            n(Query::parse(".dat").with_attrs(0, 0, cloud)),
+            3,
+            "on this PC"
+        );
+        assert_eq!(n(Query::parse(".dat").with_hide_hidden(true)), 3);
+        // an otherwise empty query still honours the filters, in the count and in the name-order listing
+        let all = n(Query::parse(""));
+        assert_eq!(n(Query::parse("").with_hide_hidden(true)), all - 1);
+        let listed = g.list_by_name(&Query::parse("").with_hide_hidden(true), false, 100);
+        assert_eq!(listed.len(), all - 1);
+    }
+
+    #[test]
+    fn rank_top_is_exactly_the_head_of_the_full_ranking() {
+        let mut b = Builder::default();
+        for r in [
+            rec(5, 5, ".", ATTR_DIR),
+            rec(10, 5, "Users", ATTR_DIR),
+            rec(11, 10, "me", ATTR_DIR),
+        ] {
+            b.push(&r.as_ref());
+        }
+        // deterministic pseudo-random names built from a few words, so every match class occurs often
+        let words = [
+            "report", "reports", "port", "re", "ort", "notes", "my", "final", "x",
+        ];
+        let (mut seed, mut id) = (12345u64, 100u64);
+        for _ in 0..4000 {
+            let mut name = String::new();
+            for _ in 0..(1 + seed % 3) {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                name.push_str(words[(seed >> 33) as usize % words.len()]);
+                name.push_str(["_", " ", "-", ""][(seed >> 20) as usize % 4]);
+            }
+            name.push_str(["", ".pdf", ".txt"][(seed >> 40) as usize % 3]);
+            let mtime = (145_731 + (seed >> 45) % 3000) * 864_000_000_000;
+            b.push(
+                &OwnedRecord {
+                    mtime,
+                    ..rec(id, 11, &name, 0)
+                }
+                .as_ref(),
+            );
+            id += 1;
+        }
+        let idx = Index::new(b.finish());
+        // some live changes on top, so the overlay path is covered too
+        idx.apply(vec![
+            ((b'C', 9000), vec![rec(9000, 11, "report", 0)]),
+            ((b'C', 9001), vec![rec(9001, 11, "reportx.pdf", 0)]),
+            ((b'C', 100), vec![]),
+        ]);
+        let g = idx.load();
+        let mut fast = 0;
+        for text in [
+            "re",
+            "rep",
+            "report",
+            "port",
+            "report pdf",
+            "re final",
+            "x",
+            "zzz",
+            "notes txt",
+        ] {
+            let q = Query::parse(text);
+            let all = g.search_first(&q, usize::MAX);
+            let mut full = g.rank(&q, &all);
+            full.sort_unstable();
+            for k in [1, 5, 20, 200] {
+                if let Some(top) = g.rank_top(&q, k) {
+                    fast += 1;
+                    let want: Vec<u32> = full.iter().take(k).map(|v| *v as u32).collect();
+                    assert_eq!(top, want, "query {text:?}, k {k}");
+                }
+            }
+        }
+        assert!(fast > 10, "the fast path applies often: {fast}");
+        // no word to start from, or too few starting with it: no shortcut
+        assert!(g.rank_top(&Query::parse("\\users\\"), 5).is_none());
+        assert!(g.rank_top(&Query::parse("zzz"), 5).is_none());
     }
 
     #[test]

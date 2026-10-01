@@ -6,13 +6,24 @@ import { fade } from '../lib/motion';
 import { ElevationScreen, ErrorScreen, FirstRun, NotInApp } from './screens';
 import { SearchScreen } from './search';
 import { MOCK } from '../lib/mock';
-import { SettingsProvider } from '../lib/settings';
+import { SettingsProvider, useSettings } from '../lib/settings';
+import { SetupWizard } from './setup';
 
 export default function Page() {
   return (
     <SettingsProvider>
       <Screens />
     </SettingsProvider>
+  );
+}
+
+/** First run: the engine waits here until the user has chosen what to index. */
+function FirstSetup() {
+  const { settings, adopt } = useSettings();
+  return (
+    <div className="center">
+      <SetupWizard first initial={settings} onFinish={async (s) => adopt(await api.finishSetup(s))} />
+    </div>
   );
 }
 
@@ -39,8 +50,8 @@ function Screens() {
       {searchable ? (
         <SearchScreen key="search" status={s} />
       ) : (
-        <fm.div key={s.state === 'needsElevation' || s.state === 'error' ? s.state : 'first'} style={{ height: '100vh', background: 'var(--bg)' }} {...fade}>
-          {s.state === 'needsElevation' ? <ElevationScreen /> : s.state === 'error' ? <ErrorScreen message={s.message} /> : <FirstRun status={s} />}
+        <fm.div key={s.state === 'needsElevation' || s.state === 'error' || s.state === 'setup' ? s.state : 'first'} style={{ height: '100vh', background: 'var(--bg)' }} {...fade}>
+          {s.state === 'setup' ? <FirstSetup /> : s.state === 'needsElevation' ? <ElevationScreen /> : s.state === 'error' ? <ErrorScreen message={s.message} /> : <FirstRun status={s} />}
         </fm.div>
       )}
     </AnimatePresence>

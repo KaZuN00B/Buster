@@ -7,9 +7,13 @@ Ordered by expected value. Nothing here is a promise; see open issues for progre
 2. **Find and clean** (done; the duplicate list shows the 2000 largest groups, paging is planned): duplicate finder (newest kept, Recycle Bin only), size and date filters, largest files.
 3. **Every drive** (done): USB, exFAT, FAT32 and network drives, drives that come and go.
 4. **Docs and release** (done): user guide, architecture, results, testing guide, v0.2.0.
+5. **Set it up once** (done): saved index with instant starts, first-run setup wizard, folder rules, start with Windows, tray and global shortcut, v0.3.0.
+6. **Find faster** (done): quick search bar, typed filters with chips and completions, quotes, Best match sort, "nothing matches" suggestions and a coverage line, the Narrow bar (folders, types, years), saved and recent searches. Next: multi-select with copy and drag out, the Explorer context menu, recent files opened from Buster, an index weight map, a "is this path indexed?" check, an activity log, pause and resume, export of results, boolean and regex search.
 
-## Next (after v0.2.0)
-1. **Background service and saved index.** Run the indexer as a Windows service (one UAC prompt at install, none per launch) and persist the index so startup is instant instead of a 4 to 6 s rescan. See ADR section 0.1 (D1).
+## Next (after v0.3.0)
+1. **Background service.** Run the indexer as a Windows service (one UAC prompt at install, none per launch) so the UI does not need to be elevated and the index stays live while no window is open. The saved index and the sign-in task are done; see ADR section 0.1 (D1) for the service design.
+   - Incremental saving of the saved index (today it is rewritten in full, about 0.8 s).
+   - Journal-less resume for walked drives (today they are walked again on every start).
 2. **Name-ordered default results.** Rank name-prefix matches first and use the sorted-name permutation for cheap ordered output.
 3. **Faster path queries.** Path-only queries currently rebuild the path of every directory per query (about 170 ms at 1.4M files). Cache directory paths per index snapshot to bring this to single-digit milliseconds.
 4. **Better document previews.** Bundle PDFium for PDFs without a third-party handler; use the embedded thumbnail of Office files.
@@ -20,7 +24,7 @@ Ordered by expected value. Nothing here is a promise; see open issues for progre
 7. **Natural-language queries.** A small local model that turns "photos from last summer with invoices" into filters. Local only.
 8. **Explorer-like actions.** Shell context menu, drag and drop out, multi-select, rename and delete, keyboard navigation in the grid.
 9. **More filters.** Date ranges, size ranges, duplicate finder.
-10. **Global hotkey** to summon Buster, tray hide and show.
+10. **More shortcut choices** (today: a list of five) and a tray menu with recent searches.
 11. **Remote sources.** S3 and Tailscale shares as clearly marked, separately indexed sources, with a status map.
 12. **Packaging.** Code signing, winget and Scoop manifests, update channel.
 

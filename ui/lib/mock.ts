@@ -1,8 +1,15 @@
 // Browser-only test backend: `next dev` then open /?mock. Not used inside the Tauri app (MOCK is false there).
-import type { VolumeInfo, DupReply, ExtStat, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
+import type { DriveInfo, FacetsReply, QuickReply, SearchFilters, VolumeInfo, DupReply, ExtStat, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 
 export const MOCK = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(window.location.search).has('mock');
+
+// `/?mock&setup` starts like a first run: the setup wizard, then a fake scan
+const SETUP = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('setup');
+let setupFinished = false;
+let picks = 0;
+const statusListeners: ((s: Status) => void)[] = [];
+const emit = (s: Status) => statusListeners.forEach((f) => f(s));
 
 const WORDS = ['report', 'invoice', 'holiday', 'budget', 'meeting', 'notes', 'design', 'scan', 'family', 'project', 'travel', 'receipt'];
 const EXTS: [string, number][] = [['jpg', 2], ['png', 2], ['mp4', 3], ['mp3', 4], ['pdf', 5], ['docx', 6], ['xlsx', 7], ['pptx', 8], ['txt', 9], ['zip', 10], ['exe', 11], ['bin', 0]];
@@ -24,6 +31,12 @@ const MOCK_VOLUMES: VolumeInfo[] = [
 ];
 let seq = 0;
 let dupSeq = 1000;
+let quickPending: string | null = null;
+const quickLog: { what: string; data: unknown }[] = [];
+function record(what: string, data: unknown) {
+  quickLog.push({ what, data });
+  (window as unknown as { __quick: unknown }).__quick = quickLog;
+}
 const listeners: { count: ((c: { seq: number; total: number }) => void)[] } = { count: [] };
 
 const COLORS = ['#888', '#e6a23c', '#4f8ef7', '#b85cf0', '#3fb68b', '#e5534b', '#2b6fe0', '#22a06b', '#e07b2b', '#7a8599', '#8d6e63', '#555'];
@@ -37,7 +50,22 @@ function svg(i: number, px: number) {
 export const mock = {
   api: {
     appInfo: async () => ({ name: 'Buster', version: 'mock', elevated: true }),
-    status: async (): Promise<Status> => ({ state: 'ready', records: N, indexMb: 20, scanSecs: 1, volumes: ['C:'] }),
+    status: async (): Promise<Status> => (SETUP && !setupFinished ? { state: 'setup' } : { state: 'ready', records: N, indexMb: 20, scanSecs: 1, volumes: ['C:'], fromCache: true }),
+    listDrives: async (): Promise<DriveInfo[]> => MOCK_VOLUMES.map(({ letter, label, fs, kind }) => ({ letter, label, fs, kind })),
+    knownFolders: async (): Promise<[string, string][]> => ['Documents', 'Desktop', 'Downloads', 'Pictures', 'Music', 'Videos'].map((n) => [n, `C:\\Users\\Demo\\${n}`]),
+    pickFolder: async (): Promise<string | null> => ['D:\\Projects', 'D:\\Work\\Clients', 'E:\\Backup', null][picks++ % 4],
+    finishSetup: async (settings: Settings): Promise<Settings> => {
+      const done = { ...settings, setupDone: true };
+      localStorage.setItem('buster.mock.settings', JSON.stringify(done));
+      setupFinished = true;
+      [0, 400, 800].forEach((d, k) => setTimeout(() => emit({ state: 'scanning', volume: 'C:', done: k * 90_000, total: 180_000, volumesDone: 0, volumesTotal: 1 }), d));
+      setTimeout(() => emit({ state: 'ready', records: N, indexMb: 20, scanSecs: 1.2, volumes: ['C:'], fromCache: false }), 1300);
+      return done;
+    },
+    applyAutostart: async () => {},
+    applyHotkey: async (hotkey: string) => {
+      if (hotkey === 'Win+Shift+F') throw 'Another program already uses this shortcut';
+    },
     search: async ({ query, kinds, exts, sort, desc, minSize, maxSize, afterMs, beforeMs }: SearchArgs): Promise<SearchReply> => {
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
       const t = performance.now();
@@ -91,7 +119,7 @@ export const mock = {
       localStorage.setItem('buster.mock.settings', JSON.stringify(s));
       return s;
     },
-    settingsInfo: async (): Promise<SettingsInfo> => ({ path: 'C:\\Users\\Demo\\AppData\\Roaming\\Buster\\settings.json', portable: false }),
+    settingsInfo: async (): Promise<SettingsInfo> => ({ path: 'C:\\Users\\Demo\\AppData\\Roaming\\Buster\\settings.json', portable: false, cache: 'C:\\Users\\Demo\\AppData\\Local\\Buster\\index.bin' }),
     openSettingsFolder: async () => {},
     reindex: async () => {},
     openLink: async () => {},
@@ -116,12 +144,42 @@ export const mock = {
     dupOpen: async () => {},
     reveal: async () => {},
     open: async () => {},
+    // quick search bar: the same fake index, a few rows; calls are recorded on window.__quick for the browser tests
+    quickSearch: async (query: string, f: SearchFilters): Promise<QuickReply> => {
+      const r = await mock.api.search({ ...f, query, sort: 'none', desc: false });
+      record('search', { query, f });
+      return { seq: r.seq, rows: r.rows.slice(0, 8), known: r.known, complete: r.complete };
+    },
+    facets: async (query: string, f: SearchFilters): Promise<FacetsReply> => {
+      const r = await mock.api.search({ ...f, query, sort: 'none', desc: false });
+      record('facets', { query, f });
+      const n = r.known;
+      return { total: n, folders: [['C:\\Users\\Demo\\report', Math.round(n * 0.4)], ['C:\\Users\\Demo\\holiday', Math.round(n * 0.3)], ['C:\\Users\\Demo\\my docs', Math.round(n * 0.2)]], kinds: [[5, Math.round(n * 0.5)], [2, Math.round(n * 0.3)], [0, Math.round(n * 0.1)]], years: [[2025, Math.round(n * 0.6)], [2024, Math.round(n * 0.4)]] };
+    },
+    probe: async (variants: { query: string; filters: SearchFilters }[]): Promise<number[]> => {
+      const keep = [current, seq];
+      const out: number[] = [];
+      for (const v of variants) out.push((await mock.api.search({ ...v.filters, query: v.query, sort: 'none', desc: false })).known);
+      [current, seq] = keep as [number[], number];
+      return out;
+    },
+    quickAct: async (seq: number, pos: number, action: string) => void record('act', { seq, pos, action }),
+    quickTake: async () => {
+      const q = quickPending;
+      quickPending = null;
+      return q;
+    },
+    quickHide: async () => void record('hide', {}),
+    quickResize: async (height: number) => void record('resize', { height }),
+    quickToMain: async (query: string) => void record('toMain', { query }),
     relaunchElevated: async () => {},
   },
   on: {
     status: async (f: (s: Status) => void) => {
-      void f;
-      return () => {};
+      statusListeners.push(f);
+      return () => {
+        statusListeners.splice(statusListeners.indexOf(f), 1);
+      };
     },
     count: async (f: (c: { seq: number; total: number }) => void) => {
       listeners.count.push(f);
@@ -133,6 +191,18 @@ export const mock = {
     },
     volumes: async (f: (v: VolumeInfo[]) => void) => {
       void f;
+      return () => {};
+    },
+    quickShow: async (f: () => void) => {
+      // test hook: window.__mockQuickShow('text') behaves like pressing the shortcut
+      (window as unknown as { __mockQuickShow: (q?: string) => void }).__mockQuickShow = (q) => {
+        quickPending = q ?? null;
+        f();
+      };
+      return () => {};
+    },
+    runQuery: async (f: (q: string) => void) => {
+      (window as unknown as { __mockRunQuery: (q: string) => void }).__mockRunQuery = f;
       return () => {};
     },
     menu: async (f: (id: string) => void) => {

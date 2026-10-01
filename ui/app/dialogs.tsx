@@ -3,7 +3,9 @@ import { Plus, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, on, type AppInfo, type ExtStat, type SettingsInfo, type VolumeInfo } from '../lib/api';
 import { formatInt, formatSize } from '../lib/format';
-import { DEFAULT_ACCENT, useSettings, type CustomType, type Settings } from '../lib/settings';
+import { useSettings, type CustomType } from '../lib/settings';
+import { Row } from './controls';
+import { AppearancePanel, DrivesPanel, GeneralPanel, IndexingPanel, ViewPanel } from './prefs';
 
 export const BUILTIN_FILTERS = [
   ['folders', 'Folders'],
@@ -44,37 +46,11 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   );
 }
 
-const ACCENTS = ['#4f46e5', '#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#c026d3', '#64748b'];
+export type Tab = 'appearance' | 'view' | 'types' | 'indexing' | 'drives' | 'general' | 'data';
 
-function Seg<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
-  return (
-    <div className="seg" role="radiogroup" aria-label={label}>
-      {options.map(([v, text]) => (
-        <button key={v} role="radio" aria-checked={value === v} className={value === v ? 'on' : ''} onClick={() => onChange(v)}>
-          {text}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-const Row = ({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) => (
-  <div className="srow">
-    <div>
-      <div className="slabel">{label}</div>
-      {hint && <div className="shint">{hint}</div>}
-    </div>
-    <div className="sctl">{children}</div>
-  </div>
-);
-
-function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
-  return <input type="checkbox" className="switch" checked={on} onChange={(e) => onChange(e.target.checked)} aria-label={label} />;
-}
-
-export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTypes: () => void }) {
+export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearance' }: { onClose: () => void; onTypes: () => void; onSetup: () => void; initial?: Tab }) {
   const { settings: s, update, reset } = useSettings();
-  const [tab, setTab] = useState<'appearance' | 'view' | 'types' | 'drives' | 'data'>('appearance');
+  const [tab, setTab] = useState<Tab>(initial);
   const [vols, setVols] = useState<VolumeInfo[]>([]);
   useEffect(() => {
     void api.getVolumes().then(setVols);
@@ -83,6 +59,10 @@ export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTy
   }, []);
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   useEffect(() => void api.settingsInfo().then(setInfo), []);
+  // Folder rules rescan every drive, so they are applied with a button instead of on every click.
+  const [idraft, setIdraft] = useState(s.indexing);
+  const idirty = JSON.stringify(idraft) !== JSON.stringify(s.indexing);
+  const noFolders = idraft.mode === 'folders' && idraft.include.length === 0;
 
   const setType = (id: string, p: Partial<CustomType>) => update((c) => ({ customTypes: c.customTypes.map((t) => (t.id === id ? { ...t, ...p } : t)) }));
   const addType = () => update((c) => ({ customTypes: [...c.customTypes, { id: `c${Date.now().toString(36)}`, name: 'My type', extensions: ['ext'] }] }));
@@ -95,78 +75,21 @@ export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTy
             ['appearance', 'Appearance'],
             ['view', 'View'],
             ['types', 'File types'],
+            ['indexing', 'Indexing'],
             ['drives', 'Drives'],
+            ['general', 'General'],
             ['data', 'Data'],
           ] as const
         ).map(([id, text]) => (
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>
             {text}
+            {id === 'indexing' && idirty && ' •'}
           </button>
         ))}
       </div>
 
-      {tab === 'appearance' && (
-        <>
-          <Row label="Theme" hint="System follows your Windows setting.">
-            <Seg label="Theme" value={s.theme} onChange={(theme) => update({ theme })} options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} />
-          </Row>
-          <Row label="Accent color">
-            <div className="swatches">
-              {ACCENTS.map((c) => (
-                <button key={c} className={'swatch' + (s.accent === c ? ' on' : '')} style={{ background: c }} onClick={() => update({ accent: c })} aria-label={`Accent ${c}`} />
-              ))}
-              <input type="color" value={s.accent} onChange={(e) => update({ accent: e.target.value })} aria-label="Custom accent color" />
-              {s.accent !== DEFAULT_ACCENT && (
-                <button className="link" onClick={() => update({ accent: DEFAULT_ACCENT })}>
-                  Default
-                </button>
-              )}
-            </div>
-          </Row>
-          <Row label="Density" hint="Row height in the details list.">
-            <Seg label="Density" value={s.density} onChange={(density) => update({ density })} options={[['compact', 'Compact'], ['comfortable', 'Comfortable'], ['spacious', 'Spacious']]} />
-          </Row>
-        </>
-      )}
-
-      {tab === 'view' && (
-        <>
-          <Row label="Default view">
-            <Seg label="View" value={s.thumb > 40 ? 'grid' : 'list'} onChange={(v) => update({ thumb: v === 'grid' ? 128 : 20 })} options={[['list', 'Details'], ['grid', 'Thumbnails']]} />
-          </Row>
-          {s.thumb > 40 && (
-            <Row label="Thumbnail size" hint={`${s.thumb} px. Ctrl + scroll also changes it.`}>
-              <input type="range" min={48} max={320} value={s.thumb} onChange={(e) => update({ thumb: Number(e.target.value) })} aria-label="Thumbnail size" />
-            </Row>
-          )}
-          <Row label="Preview pane" hint="Show a large preview of the selected file.">
-            <Switch on={s.showPreview} onChange={(showPreview) => update({ showPreview })} label="Preview pane" />
-          </Row>
-          <Row label="Columns" hint="Name is always shown.">
-            <div className="checks">
-              {(['path', 'size', 'modified'] as const).map((c) => (
-                <label key={c}>
-                  <input type="checkbox" checked={s.columns[c]} onChange={(e) => update({ columns: { ...s.columns, [c]: e.target.checked } })} />
-                  {c[0].toUpperCase() + c.slice(1)}
-                </label>
-              ))}
-            </div>
-          </Row>
-          <Row label="Default sort">
-            <select className="select" value={s.sort.key} onChange={(e) => update({ sort: { ...s.sort, key: e.target.value as Settings['sort']['key'] } })} aria-label="Default sort">
-              <option value="none">Default (name)</option>
-              <option value="name">Name</option>
-              <option value="path">Path</option>
-              <option value="size">Size</option>
-              <option value="modified">Modified</option>
-            </select>
-            <label className="inline">
-              <input type="checkbox" checked={s.sort.desc} disabled={s.sort.key === 'none'} onChange={(e) => update({ sort: { ...s.sort, desc: e.target.checked } })} />
-              Descending
-            </label>
-          </Row>
-        </>
-      )}
+      {tab === 'appearance' && <AppearancePanel s={s} update={update} />}
+      {tab === 'view' && <ViewPanel s={s} update={update} />}
 
       {tab === 'types' && (
         <>
@@ -217,49 +140,23 @@ export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTy
         </>
       )}
 
-      {tab === 'drives' && (
+      {tab === 'indexing' && (
         <>
-          <p className="shint">Buster reads fixed NTFS drives from the file table and walks every other drive folder by folder, then watches it for changes. Drives you plug in appear automatically and disappear when removed.</p>
-          <div className="vols">
-            {vols.length === 0 && <p className="shint">No drives found.</p>}
-            {vols.map((v) => {
-              const letter = v.letter.replace(':', '');
-              const on_ = !s.drives.excluded.includes(letter);
-              const kindOff = (v.kind === 'removable' && !s.drives.removable) || (v.kind === 'network' && !s.drives.network);
-              return (
-                <div key={v.letter} className={'vol' + (v.state === 'off' ? ' off' : '')}>
-                  <input
-                    type="checkbox"
-                    checked={on_}
-                    onChange={(e) => update({ drives: { ...s.drives, excluded: e.target.checked ? s.drives.excluded.filter((x) => x !== letter) : [...s.drives.excluded, letter] } })}
-                    aria-label={`Index drive ${v.letter}`}
-                  />
-                  <div className="vname">
-                    <b>{v.letter}</b> {v.label || (v.kind === 'network' ? 'Network drive' : 'Local disk')}
-                    <span className="shint">
-                      {' '}
-                      {[v.fs, v.kind === 'fixed' ? '' : v.kind, v.method === 'mft' ? 'file table' : 'folder walk'].filter(Boolean).join(' · ')}
-                    </span>
-                  </div>
-                  <div className={'vstate ' + v.state}>
-                    {v.state === 'ready' && `${v.files.toLocaleString()} files`}
-                    {v.state === 'scanning' && `Indexing… ${v.files.toLocaleString()}`}
-                    {v.state === 'pending' && 'Waiting'}
-                    {v.state === 'error' && (v.message || 'Error')}
-                    {v.state === 'off' && (on_ && kindOff ? `${v.kind === 'network' ? 'Network' : 'Removable'} drives are off` : 'Not indexed')}
-                  </div>
-                </div>
-              );
-            })}
+          <IndexingPanel value={idraft} onChange={setIdraft} />
+          <div className="applybar">
+            <span className="shint">{idirty ? (noFolders ? 'Add at least one folder, or choose Everything.' : 'Buster re-indexes after you apply.') : 'These rules are in use.'}</span>
+            <button className="btn small ghost" disabled={!idirty} onClick={() => setIdraft(s.indexing)}>
+              Discard
+            </button>
+            <button className="btn small" disabled={!idirty || noFolders} onClick={() => update({ indexing: idraft })}>
+              Apply and re-index
+            </button>
           </div>
-          <Row label="Removable drives" hint="USB sticks, SD cards, external disks.">
-            <Switch on={s.drives.removable} onChange={(removable) => update({ drives: { ...s.drives, removable } })} label="Index removable drives" />
-          </Row>
-          <Row label="Network drives" hint="Mapped drives such as Z:. Indexing can be slow and is limited by the connection.">
-            <Switch on={s.drives.network} onChange={(network) => update({ drives: { ...s.drives, network } })} label="Index network drives" />
-          </Row>
         </>
       )}
+
+      {tab === 'drives' && <DrivesPanel s={s} update={update} vols={vols} />}
+      {tab === 'general' && <GeneralPanel s={s} update={update} live />}
 
       {tab === 'data' && (
         <>
@@ -269,12 +166,20 @@ export function SettingsDialog({ onClose, onTypes }: { onClose: () => void; onTy
               Open folder
             </button>
           </Row>
+          <Row label="Saved index" hint="Buster saves its index here when it closes, so the next start is instant.">
+            <code className="path">{info?.cache ?? '…'}</code>
+          </Row>
+          <Row label="Setup wizard" hint="Choose again what to index, which drives, the look and the behavior.">
+            <button className="btn small ghost" onClick={onSetup}>
+              Run setup wizard…
+            </button>
+          </Row>
           <Row label="Index" hint="Rebuild the file index from scratch. Normally not needed; Buster updates itself live.">
             <button className="btn small ghost" onClick={() => api.reindex().then(onClose)}>
               Re-index now
             </button>
           </Row>
-          <Row label="Reset" hint="Restores appearance and view options. Your file types are kept.">
+          <Row label="Reset" hint="Restores appearance and view options. Your file types, folders and drives are kept.">
             <button className="btn small ghost" onClick={reset}>
               Reset to defaults
             </button>

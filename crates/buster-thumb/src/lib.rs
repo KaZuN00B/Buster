@@ -127,3 +127,71 @@ unsafe fn bitmap_to_png(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Result<V
         .map_err(|e| e.to_string())?;
     Ok(out)
 }
+
+/// Show the Windows "choose a folder" dialog and return the chosen path, or None if the user cancelled.
+/// Runs on its own thread (the dialog needs a single-threaded COM apartment). `owner` is a window handle or 0.
+pub fn pick_folder(owner: isize, title: &str) -> Option<String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+    let title = title.to_string();
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| -> Option<String> {
+            let dlg: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let opts = dlg.GetOptions().ok()?;
+            dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+                .ok()?;
+            dlg.SetTitle(&HSTRING::from(title.as_str())).ok()?;
+            let owner = if owner == 0 {
+                None
+            } else {
+                Some(HWND(owner as *mut c_void))
+            };
+            dlg.Show(owner).ok()?; // an error here means the user cancelled
+            let item = dlg.GetResult().ok()?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let s = name.to_string().ok();
+            CoTaskMemFree(Some(name.0 as *const c_void));
+            s
+        })();
+        CoUninitialize();
+        result
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+
+/// The user's standard folders (Documents, Desktop, ...) that exist, as (name, path), for the setup screen.
+pub fn known_folders() -> Vec<(String, String)> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+        FOLDERID_Pictures, FOLDERID_Videos, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+    };
+    let wanted = [
+        ("Documents", FOLDERID_Documents),
+        ("Desktop", FOLDERID_Desktop),
+        ("Downloads", FOLDERID_Downloads),
+        ("Pictures", FOLDERID_Pictures),
+        ("Music", FOLDERID_Music),
+        ("Videos", FOLDERID_Videos),
+    ];
+    wanted
+        .iter()
+        .filter_map(|(name, id)| unsafe {
+            let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+            let path = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            path.filter(|s| std::path::Path::new(s).is_dir())
+                .map(|s| (name.to_string(), s))
+        })
+        .collect()
+}

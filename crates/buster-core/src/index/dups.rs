@@ -67,7 +67,7 @@ fn fnv(bytes: &[u8], seed: u64) -> u64 {
 
 impl Generation {
     /// True if directory `d` or one of its ancestors is skipped. Memoized; depth-limited against corrupt trees.
-    fn dir_skipped(
+    pub(super) fn dir_skipped(
         &self,
         d: u32,
         skip: &[Vec<u8>],

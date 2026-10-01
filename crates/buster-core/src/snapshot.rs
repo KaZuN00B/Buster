@@ -196,7 +196,111 @@ fn probe<'a>(
     })
 }
 
+/// Largest array accepted when reading a saved index (guards against a corrupt length field).
+const MAX_ITEMS: usize = 1 << 31;
+
+fn bad(msg: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, msg.to_string())
+}
+
+fn put<T: bytemuck::NoUninit>(w: &mut impl std::io::Write, v: &[T]) -> std::io::Result<()> {
+    w.write_all(&(v.len() as u64).to_le_bytes())?;
+    w.write_all(bytemuck::cast_slice(v))
+}
+
+fn get<T: bytemuck::Pod>(r: &mut impl std::io::Read) -> std::io::Result<Vec<T>> {
+    let mut l = [0u8; 8];
+    r.read_exact(&mut l)?;
+    let n = u64::from_le_bytes(l) as usize;
+    if n > MAX_ITEMS {
+        return Err(bad("array too long"));
+    }
+    let mut v = vec![T::zeroed(); n];
+    r.read_exact(bytemuck::cast_slice_mut(&mut v))?;
+    Ok(v)
+}
+
 impl Snapshot {
+    /// Write every column in native (little-endian) byte order, so a saved index loads back without re-sorting or
+    /// re-hashing. Only valid on the machine architecture that wrote it, which is how the cache file is used.
+    pub fn write_to(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
+        put(w, &self.file_id)?;
+        put(w, &self.parent)?;
+        put(w, &self.size)?;
+        put(w, &self.mtime)?;
+        put(w, &self.ctime)?;
+        put(w, &self.attrs)?;
+        put(w, &self.name_off)?;
+        put(w, &self.name_len)?;
+        put(w, &self.volume)?;
+        put(w, &self.kind)?;
+        put(w, &self.names)?;
+        put(w, &self.folded)?;
+        put(w, &self.by_name)?;
+        put(w, &self.table)
+    }
+
+    /// Read what `write_to` wrote and check it is internally consistent, so a truncated or damaged file is
+    /// rejected instead of causing out-of-bounds reads later.
+    pub fn read_from(r: &mut impl std::io::Read) -> std::io::Result<Snapshot> {
+        let s = Snapshot {
+            file_id: get(r)?,
+            parent: get(r)?,
+            size: get(r)?,
+            mtime: get(r)?,
+            ctime: get(r)?,
+            attrs: get(r)?,
+            name_off: get(r)?,
+            name_len: get(r)?,
+            volume: get(r)?,
+            kind: get(r)?,
+            names: get(r)?,
+            folded: get(r)?,
+            by_name: get(r)?,
+            table: get(r)?,
+        };
+        s.validate()?;
+        Ok(s)
+    }
+
+    fn validate(&self) -> std::io::Result<()> {
+        let n = self.file_id.len();
+        let cols = [
+            self.parent.len(),
+            self.size.len(),
+            self.mtime.len(),
+            self.ctime.len(),
+            self.attrs.len(),
+            self.name_off.len(),
+            self.name_len.len(),
+            self.volume.len(),
+            self.kind.len(),
+            self.by_name.len(),
+        ];
+        if n >= u32::MAX as usize
+            || cols.iter().any(|&c| c != n)
+            || self.names.len() != self.folded.len()
+        {
+            return Err(bad("column lengths differ"));
+        }
+        if !self.table.len().is_power_of_two() || self.table.len() < n {
+            return Err(bad("bad hash table"));
+        }
+        let arena = self.names.len();
+        let ok_off = (0..n).all(|i| self.name_off[i] as usize + self.name_len[i] as usize <= arena);
+        let ok_idx = |v: &[u32], allow: u32| v.iter().all(|&x| (x as usize) < n || x == allow);
+        if !ok_off
+            || !ok_idx(&self.parent, NO_PARENT)
+            || !self.by_name.iter().all(|&x| (x as usize) < n)
+        {
+            return Err(bad("index out of range"));
+        }
+        if !ok_idx(&self.table, EMPTY) {
+            return Err(bad("hash table out of range"));
+        }
+        Ok(())
+    }
+
     pub fn len(&self) -> usize {
         self.file_id.len()
     }

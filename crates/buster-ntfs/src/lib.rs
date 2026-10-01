@@ -182,6 +182,7 @@ pub struct Volume {
     frs: usize,
     mft_start_lcn: u64,
     mft_valid_len: u64,
+    serial: u64,
 }
 
 impl Volume {
@@ -208,6 +209,7 @@ impl Volume {
             frs: rd_u32(&d, 48) as usize,
             mft_valid_len: rd_u64(&d, 56),
             mft_start_lcn: rd_u64(&d, 64),
+            serial: rd_u64(&d, 0),
         })
     }
 
@@ -229,6 +231,23 @@ impl Volume {
             journal_id: rd_u64(&d, 0),
             next_usn: rd_u64(&d, 16) as i64,
         })
+    }
+
+    /// NTFS volume serial number: tells a different disk apart from the one a saved index was built from.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// Can a saved cursor still be replayed? True when the journal is the same one (same id) and has not
+    /// discarded records between the cursor and now. False means the journal was deleted, recreated or wrapped,
+    /// and the volume must be scanned again.
+    pub fn can_resume(&self, saved: &JournalState) -> bool {
+        let mut d = [0u8; 80];
+        if ioctl(&self.file, FSCTL_QUERY_USN_JOURNAL, &[], &mut d).is_err() {
+            return false;
+        }
+        let (id, next, lowest) = (rd_u64(&d, 0), rd_u64(&d, 16) as i64, rd_u64(&d, 24) as i64);
+        id == saved.journal_id && saved.next_usn >= lowest && saved.next_usn <= next
     }
 
     /// Estimated record count, for progress display.
@@ -393,6 +412,7 @@ impl Volume {
         let mut next = start.next_usn;
         let mut buf = vec![0u8; 1 << 16];
         let mut touched: BTreeSet<u64> = BTreeSet::new();
+        let mut last_cursor = std::time::Instant::now();
         while !stop.load(Ordering::Relaxed) {
             let mut inp = [0u8; 40];
             inp[0..8].copy_from_slice(&next.to_le_bytes());
@@ -430,6 +450,17 @@ impl Volume {
                 off += len;
             }
             if touched.is_empty() {
+                // nothing changed: still report the cursor now and then so a saved index never lags behind the journal
+                if last_cursor.elapsed() > Duration::from_secs(30) {
+                    last_cursor = std::time::Instant::now();
+                    on_batch(
+                        Vec::new(),
+                        JournalState {
+                            journal_id: start.journal_id,
+                            next_usn: next,
+                        },
+                    );
+                }
                 continue;
             }
             // Debounce: collect whatever else arrives in the next 30 ms into the same batch.

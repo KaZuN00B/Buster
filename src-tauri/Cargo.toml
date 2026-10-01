@@ -24,9 +24,12 @@ buster-core = { path = "../crates/buster-core" }
 buster-engine = { path = "../crates/buster-engine" }
 buster-ntfs = { path = "../crates/buster-ntfs" }
 buster-thumb = { path = "../crates/buster-thumb" }
+buster-walk = { path = "../crates/buster-walk" }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 window-vibrancy = "0.6"
 sha2 = "0.10"
-windows-sys = { version = "0.59", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading"] }
 
 [features]
 default = ["custom-protocol"]

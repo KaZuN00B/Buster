@@ -12,3 +12,4 @@ description = "Buster filename index: record model, arena snapshot, SIMD substri
 memchr = "2"
 rayon = "1"
 arc-swap = "1"
+bytemuck = "1"

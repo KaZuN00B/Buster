@@ -20,6 +20,8 @@ pub struct DriveInfo {
     /// File system name such as `NTFS`, `exFAT`, `FAT32`, `ReFS`; empty for network drives.
     pub fs: String,
     pub label: String,
+    /// Volume serial number (0 when unknown, for example network drives).
+    pub serial: u32,
 }
 
 fn utf16_to_string(buf: &[u16]) -> String {
@@ -51,18 +53,19 @@ pub fn drives() -> Vec<DriveInfo> {
                     kind: DriveKind::Remote,
                     fs: String::new(),
                     label: String::new(),
+                    serial: 0,
                 });
                 continue;
             }
             _ => continue,
         };
-        let (mut label, mut fs) = ([0u16; 261], [0u16; 32]);
+        let (mut label, mut fs, mut serial) = ([0u16; 261], [0u16; 32], 0u32);
         let ok = unsafe {
             GetVolumeInformationW(
                 root.as_ptr(),
                 label.as_mut_ptr(),
                 261,
-                std::ptr::null_mut(),
+                &mut serial,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 fs.as_mut_ptr(),
@@ -75,6 +78,7 @@ pub fn drives() -> Vec<DriveInfo> {
                 kind,
                 fs: utf16_to_string(&fs),
                 label: utf16_to_string(&label),
+                serial,
             });
         }
     }

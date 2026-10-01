@@ -1,6 +1,7 @@
 //! Prints engine status and drive-list transitions. Delete a volume's USN journal, or plug and unplug a drive, while it
-//! runs to watch re-baselining and drive hot-plug handling.
-use buster_engine::{DriveConfig, Engine, Status};
+//! runs to watch re-baselining and drive hot-plug handling. Usage: rebaseline [seconds]
+use buster_core::ScopeRules;
+use buster_engine::{DriveConfig, Engine, EngineOptions, Status};
 use std::time::{Duration, Instant};
 
 fn main() {
@@ -10,7 +11,13 @@ fn main() {
         .unwrap_or(40);
     let t0 = Instant::now();
     let e = Engine::start(
-        DriveConfig::default(),
+        EngineOptions {
+            drives: DriveConfig::default(),
+            rules: ScopeRules::default(),
+            cache_path: None,
+            app_version: "dev".into(),
+            wait_for_setup: false,
+        },
         move |s| match s {
             Status::Scanning { done, total, .. } if done % 50 != 0 && *done < *total => {}
             s => println!("[{:6.1}s] {s:?}", t0.elapsed().as_secs_f64()),
