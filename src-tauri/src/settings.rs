@@ -12,6 +12,7 @@ const SORTS: [&str; 6] = ["none", "name", "path", "size", "modified", "relevance
 pub const DEFAULT_ACCENT: &str = "#4f46e5";
 const MAX_TYPES: usize = 50;
 const MAX_EXTS: usize = 50;
+const MAX_ACTIONS: usize = 12;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -200,6 +201,16 @@ pub struct CustomType {
     pub extensions: Vec<String>,
 }
 
+/// A program the user can run on chosen results. `args` is a template: `{path}`, `{name}` and `{dir}` are filled in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CustomAction {
+    pub id: String,
+    pub name: String,
+    pub program: String,
+    pub args: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -218,6 +229,7 @@ pub struct Settings {
     /// Built-in filter chips the user hid (ids such as "photos").
     pub hidden_filters: Vec<String>,
     pub custom_types: Vec<CustomType>,
+    pub actions: Vec<CustomAction>,
     pub drives: Drives,
     pub indexing: Indexing,
     pub general: General,
@@ -241,6 +253,7 @@ impl Default for Settings {
             sort: SortPref::default(),
             hidden_filters: Vec::new(),
             custom_types: Vec::new(),
+            actions: Vec::new(),
             drives: Drives::default(),
             indexing: Indexing::default(),
             general: General::default(),
@@ -324,6 +337,34 @@ impl Settings {
             }
         }
         self.custom_types = types;
+        let line = |s: &str, max: usize| -> String {
+            let s: String = s.chars().filter(|c| !c.is_control()).take(max).collect();
+            s.trim().to_string()
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut actions = Vec::new();
+        for (n, mut a) in std::mem::take(&mut self.actions).into_iter().enumerate() {
+            a.name = line(&a.name, 40);
+            a.program = line(&a.program, 260).trim_matches('"').trim().to_string();
+            if a.name.is_empty() || a.program.is_empty() {
+                continue;
+            }
+            a.args = line(&a.args, 500);
+            if a.args.is_empty() {
+                a.args = "{path}".into();
+            }
+            if !simple_id(&a.id) || !seen.insert(a.id.clone()) {
+                a.id = format!("a{}", n + 1);
+                while !seen.insert(a.id.clone()) {
+                    a.id.push('x');
+                }
+            }
+            actions.push(a);
+            if actions.len() == MAX_ACTIONS {
+                break;
+            }
+        }
+        self.actions = actions;
         let mut letters: Vec<String> = self
             .drives
             .excluded
@@ -670,6 +711,43 @@ mod tests {
         ];
         assert_eq!(s.sanitize().drives.excluded, vec!["D", "E"]);
         assert!(Settings::default().drives.removable && !Settings::default().drives.network);
+    }
+
+    #[test]
+    fn actions_are_cleaned() {
+        let act = |id: &str, name: &str, program: &str, args: &str| CustomAction {
+            id: id.into(),
+            name: name.into(),
+            program: program.into(),
+            args: args.into(),
+        };
+        let s = Settings {
+            actions: vec![
+                act("a", " Open in VS Code ", r#""C:\Tools\code.cmd""#, ""),
+                act("a", "Same id", "notepad", "{path}\u{7}"),
+                act("x", "", "notepad", "{path}"),
+                act("y", "No program", "  ", "{path}"),
+            ],
+            ..Default::default()
+        }
+        .sanitize();
+        assert_eq!(s.actions.len(), 2);
+        assert_eq!(s.actions[0].name, "Open in VS Code");
+        assert_eq!(s.actions[0].program, r"C:\Tools\code.cmd");
+        assert_eq!(s.actions[0].args, "{path}", "empty arguments mean the file");
+        assert_eq!(
+            s.actions[1].args, "{path}",
+            "control characters are dropped"
+        );
+        assert_ne!(s.actions[0].id, s.actions[1].id);
+        let many = Settings {
+            actions: (0..40)
+                .map(|i| act("", &format!("n{i}"), "p", ""))
+                .collect(),
+            ..Default::default()
+        }
+        .sanitize();
+        assert_eq!(many.actions.len(), MAX_ACTIONS);
     }
 
     #[test]

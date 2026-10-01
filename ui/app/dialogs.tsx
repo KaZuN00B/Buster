@@ -3,7 +3,7 @@ import { Plus, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, on, type AppInfo, type ExtStat, type SettingsInfo, type VolumeInfo } from '../lib/api';
 import { formatInt, formatSize } from '../lib/format';
-import { useSettings, type CustomType } from '../lib/settings';
+import { useSettings, type CustomAction, type CustomType } from '../lib/settings';
 import { Row } from './controls';
 import { AppearancePanel, DrivesPanel, GeneralPanel, IndexingPanel, ViewPanel, WeightMap } from './prefs';
 
@@ -46,7 +46,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   );
 }
 
-export type Tab = 'appearance' | 'view' | 'types' | 'indexing' | 'drives' | 'general' | 'data';
+export type Tab = 'appearance' | 'view' | 'types' | 'actions' | 'indexing' | 'drives' | 'general' | 'data';
 
 export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearance' }: { onClose: () => void; onTypes: () => void; onSetup: () => void; initial?: Tab }) {
   const { settings: s, update, reset } = useSettings();
@@ -67,6 +67,9 @@ export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearanc
   const setType = (id: string, p: Partial<CustomType>) => update((c) => ({ customTypes: c.customTypes.map((t) => (t.id === id ? { ...t, ...p } : t)) }));
   const addType = () => update((c) => ({ customTypes: [...c.customTypes, { id: `c${Date.now().toString(36)}`, name: 'My type', extensions: ['ext'] }] }));
 
+  const setAction = (id: string, p: Partial<CustomAction>) => update((c) => ({ actions: c.actions.map((a) => (a.id === id ? { ...a, ...p } : a)) }));
+  const addAction = () => update((c) => ({ actions: [...c.actions, { id: `a${Date.now().toString(36)}`, name: 'My action', program: '', args: '{path}' }] }));
+
   return (
     <Modal title="Settings" onClose={onClose} wide>
       <div className="tabs" role="tablist">
@@ -75,6 +78,7 @@ export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearanc
             ['appearance', 'Appearance'],
             ['view', 'View'],
             ['types', 'File types'],
+            ['actions', 'Actions'],
             ['indexing', 'Indexing'],
             ['drives', 'Drives'],
             ['general', 'General'],
@@ -133,6 +137,36 @@ export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearanc
                 aria-label="Extensions"
               />
               <button className="iconbtn" onClick={() => update((c) => ({ customTypes: c.customTypes.filter((x) => x.id !== t.id) }))} aria-label={`Delete ${t.name}`}>
+                <Trash2 size={15} />
+              </button>
+            </div>
+          ))}
+        </>
+      )}
+
+      {tab === 'actions' && (
+        <>
+          <div className="shead">
+            <div>
+              <div className="slabel">Your actions</div>
+              <div className="shint">
+                A program Buster starts for the files you choose, from the right-click menu. In the arguments, {'{path}'} is the full path, {'{name}'} the file name and {'{dir}'} its folder; put quotes around words that belong together.
+                It runs once per file, for up to 10 files at a time.
+              </div>
+            </div>
+            <div className="sbtns">
+              <button className="btn small" onClick={addAction}>
+                <Plus size={14} /> New action
+              </button>
+            </div>
+          </div>
+          {s.actions.length === 0 && <p className="shint">No actions yet. Example: name “Edit in VS Code”, program code, arguments {'{path}'}.</p>}
+          {s.actions.map((a) => (
+            <div key={a.id} className="trow">
+              <input className="tin" value={a.name} maxLength={40} onChange={(e) => setAction(a.id, { name: e.target.value })} aria-label="Action name" />
+              <input className="tin grow" value={a.program} maxLength={260} onChange={(e) => setAction(a.id, { program: e.target.value })} placeholder="Program, such as code or C:\Tools\tool.exe" aria-label="Program" />
+              <input className="tin grow" value={a.args} maxLength={500} onChange={(e) => setAction(a.id, { args: e.target.value })} placeholder="{path}" aria-label="Arguments" />
+              <button className="iconbtn" onClick={() => update((c) => ({ actions: c.actions.filter((x) => x.id !== a.id) }))} aria-label={`Delete ${a.name}`}>
                 <Trash2 size={15} />
               </button>
             </div>

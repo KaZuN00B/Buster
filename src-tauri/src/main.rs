@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod autostart;
 mod library;
 mod menu;
@@ -1396,6 +1397,7 @@ fn main() {
             reveal,
             open_item,
             shell_menu,
+            actions::run_action,
             stop_content,
             library::pin_selection,
             library::library_list,

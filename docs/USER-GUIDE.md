@@ -157,12 +157,15 @@ All filters combine with each other and with your search text.
 | Choose several | Ctrl + click adds or removes a row; Shift + click or Shift + Arrow chooses a range |
 | Copy the chosen files, paths or names | The bar that appears above the status line, or right-click |
 | Windows menu | Right-click, **Windows menu…**, or Shift + F10 (or the Menu key) on the chosen rows: the same menu Explorer shows (Open with, Send to, Properties, and entries from programs such as 7-Zip). Delete, Cut, Rename and Create shortcut are hidden unless you turn on Settings, General, **Delete and rename in the Windows menu** |
+| Run your own action | Right-click, then the action's name. Actions are made in Settings, **Actions** (see below) |
 | Pin a file or folder | Right-click, or the Pin button on the selection bar. Pinned items live under Tools, Pinned and recent files |
 | Export every result | The Export button: copy or save all results (up to 200,000) as paths or as a CSV file |
 
 **Copy files** puts the files themselves on the clipboard, so Ctrl + V in Explorer, an email or a chat window pastes them (Explorer copies them, it does not move them). The CSV has the columns Name, Path, Size, Modified (UTC) and Type, in the order of your results, and opens in Excel with accents intact.
 
 **Pinned and recent files** (Tools menu): the files you pinned, in the order you pinned them (up to 100), and the last 30 files you opened from Buster, newest first (from the main window or the quick bar). Click one to open it, **Show** reveals it in Explorer, **Unpin** removes a pin, **Clear** forgets the recent list. A file that has been deleted or moved is shown dimmed. Recent files follow Settings, General, **Remember my searches**: while it is off nothing is recorded, and turning it off erases the list. Both lists are kept on this PC in `library.json` next to `settings.json`.
+
+**Actions** (Settings, Actions) start a program of your choice on the chosen files. Each has a name (what the right-click menu shows), a program (a name found on the PATH such as `code`, or a full path) and arguments. In the arguments `{path}` is the full path, `{name}` the file name and `{dir}` its folder; words in double quotes stay together, and a path with spaces is always passed as one argument. With empty arguments the file's path is used. Buster starts the program once for each chosen file, up to 10 at a time, in the file's folder, and does not wait for it. Examples: name `Edit in VS Code`, program `code`, arguments `{path}`; name `Terminal here`, program `wt`, arguments `-d "{dir}"`. Actions are programs you set up yourself, so only add ones you trust.
 
 Buster itself never changes files from the results list. The Windows menu is Windows' own: by default it hides Delete, Cut, Rename and Create shortcut (entries that other programs add, such as a bulk renamer, are theirs and stay). With several files from different folders Windows can only build the menu for the first one. The only feature that removes files is the duplicate finder, described below.
 

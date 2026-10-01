@@ -131,6 +131,8 @@ const real = {
   pinSelection: (seq: number, positions: number[]) => invoke<number>('pin_selection', { seq, positions }),
   shellMenu: (seq: number, positions: number[], extended = false) => invoke<void>('shell_menu', { seq, positions, extended }),
   stopContent: () => invoke<void>('stop_content'),
+  /** Run a custom action on the chosen rows; resolves with how many programs were started. */
+  runAction: (seq: number, positions: number[], id: string) => invoke<number>('run_action', { seq, positions, id }),
   libraryList: () => invoke<Library>('library_list'),
   libraryOpen: (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => invoke<void>('library_open', { kind, index, action }),
   libraryUnpin: (index: number) => invoke<void>('library_unpin', { index }),

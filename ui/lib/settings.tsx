@@ -3,6 +3,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, on, type SortKey } from './api';
 
 export type CustomType = { id: string; name: string; extensions: string[] };
+/** A program to run on chosen results; `args` is a template with {path}, {name} and {dir}. */
+export type CustomAction = { id: string; name: string; program: string; args: string };
 /** What gets indexed. `include` only counts in `folders` mode; the skip flags map to fixed folder-name rules in the backend. */
 export type Indexing = { mode: 'all' | 'folders'; include: string[]; exclude: string[]; skipSystem: boolean; skipAppData: boolean; skipDev: boolean };
 /** `hotkeyTarget`: what the global shortcut opens, the small quick search bar or the main window. */
@@ -20,6 +22,7 @@ export type Settings = {
   sort: { key: SortKey; desc: boolean };
   hiddenFilters: string[];
   customTypes: CustomType[];
+  actions: CustomAction[];
   drives: { removable: boolean; network: boolean; excluded: string[] };
   indexing: Indexing;
   general: General;
@@ -44,6 +47,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sort: { key: 'none', desc: false },
   hiddenFilters: [],
   customTypes: [],
+  actions: [],
   drives: { removable: true, network: false, excluded: [] },
   indexing: DEFAULT_INDEXING,
   general: DEFAULT_GENERAL,
@@ -139,8 +143,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   );
   // appearance and view go back to defaults; what the user chose to index, their drives, file types and behavior stay
   const reset = useCallback(() => {
-    const { customTypes, drives, indexing, general, setupDone, history, saved } = latest.current;
-    save({ ...DEFAULT_SETTINGS, customTypes, drives, indexing, general, setupDone, history, saved });
+    const { customTypes, actions, drives, indexing, general, setupDone, history, saved } = latest.current;
+    save({ ...DEFAULT_SETTINGS, customTypes, actions, drives, indexing, general, setupDone, history, saved });
   }, [save]);
   const adopt = useCallback((s: Settings) => {
     clearTimeout(timer.current);

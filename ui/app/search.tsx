@@ -525,6 +525,14 @@ export function SearchScreen({ status }: { status: Status }) {
     remember();
     api.shellMenu(seqRef.current, pos).catch((e) => notify(String(e) === 'stale' ? 'Search again, then try the Windows menu.' : String(e)));
   };
+  const doAction = (id: string, name: string, pos: number[]) => {
+    if (!pos.length) return;
+    remember();
+    api
+      .runAction(seqRef.current, pos, id)
+      .then((n) => notify(`Started ${name}${n > 1 ? ` for ${formatInt(n)} files` : ''}.`))
+      .catch((e) => notify(String(e) === 'stale' ? 'Search again, then run the action.' : String(e)));
+  };
   const doPin = (pos = targets()) => {
     if (!pos.length) return;
     api
@@ -592,6 +600,7 @@ export function SearchScreen({ status }: { status: Status }) {
         { label: one ? 'Pin' : `Pin ${n} items`, onClick: () => doPin([...chosen]) },
         'sep',
         { label: 'Windows menu…', hint: 'Shift+F10', onClick: () => doShell([...chosen]) },
+        ...(settings.actions.length ? (['sep', ...settings.actions.map((a) => ({ label: a.name, onClick: () => doAction(a.id, a.name, [...chosen]) }))] as MenuItem[]) : []),
         ...(n > 1 ? (['sep', { label: 'Clear selection', onClick: () => setPicked(new Set([i])) }] as MenuItem[]) : []),
       ],
     });
