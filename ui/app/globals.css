@@ -215,6 +215,11 @@ button {
   color: var(--muted);
   font-size: 12.5px;
 }
+.row .name .snip mark {
+  background: transparent;
+  color: var(--accent);
+  font-weight: 650;
+}
 .row .name .snip {
   flex: 1 1 0;
   min-width: 0;

@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { KIND, PAGE, thumbUrl, type Row, type SortKey } from '../lib/api';
-import { formatDate, formatSize } from '../lib/format';
+import { formatDate, formatSize, highlight } from '../lib/format';
 
 const ICONS: Record<number, typeof FileIcon> = {
   [KIND.folder]: Folder,
@@ -68,7 +68,7 @@ function Actions({ i, onReveal, onCopy }: { i: number; onReveal: (i: number) => 
 }
 
 export function ListView(
-  p: ViewProps & { sort: SortKey; desc: boolean; onSort: (k: Exclude<SortKey, 'none'>) => void; smallIcons: number; rowH: number; columns: { path: boolean; size: boolean; modified: boolean } },
+  p: ViewProps & { sort: SortKey; desc: boolean; onSort: (k: Exclude<SortKey, 'none'>) => void; smallIcons: number; rowH: number; columns: { path: boolean; size: boolean; modified: boolean }; /** the `content:` texts, marked in each hit's line */ hits?: string[] },
 ) {
   const ref = useRef<HTMLDivElement>(null);
   const v = useVirtualizer({ count: p.count, getScrollElement: () => ref.current, estimateSize: () => p.rowH, overscan: 10 });
@@ -117,7 +117,7 @@ export function ListView(
                       <span title={r.name}>{r.name}</span>
                       {r.snippet && (
                         <span className="snip" title={r.snippet}>
-                          {r.snippet}
+                          {highlight(r.snippet, p.hits ?? []).map((h, k) => (h.hit ? <mark key={k}>{h.t}</mark> : h.t))}
                         </span>
                       )}
                     </div>

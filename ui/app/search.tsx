@@ -873,7 +873,7 @@ export function SearchScreen({ status }: { status: Status }) {
             ) : grid ? (
               <GridView key="grid" {...viewProps} thumb={thumb} />
             ) : (
-              <ListView key="list" {...viewProps} sort={sort} desc={desc} onSort={cycleSort} smallIcons={Math.max(16, Math.min(thumb, 22))} rowH={rowH} columns={cols} />
+              <ListView key="list" {...viewProps} sort={sort} desc={desc} onSort={cycleSort} smallIcons={Math.max(16, Math.min(thumb, 22))} rowH={rowH} columns={cols} hits={parsed.content} />
             )}
             {zoomHint && <div className="zoomhint">{zoomHint}</div>}
           </div>
