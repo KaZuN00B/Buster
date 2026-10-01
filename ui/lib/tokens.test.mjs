@@ -106,6 +106,15 @@ ok('highlight words skip what is not a match word', () => {
   assert.equal(p.attrNone, 2);
 });
 
+ok('content: becomes a filter, not a name word', () => {
+  const p = parseTokens('invoice content:"net 30" contains:ACME kind:code', false, now);
+  assert.equal(p.text, 'invoice');
+  assert.deepEqual(p.content, ['net 30', 'ACME']);
+  assert.equal(p.chips.length, 3);
+  assert.equal(parseTokens('content:', true, now).content.length, 0, 'half typed');
+  assert.equal(parseTokens('!content:x', false, now).bad.length, 1, 'no negation');
+});
+
 ok('suggestions', () => {
   assert.deepEqual(suggest('rege').map((s) => s.insert), ['regex:']);
   assert.deepEqual(suggest('ki').map((s) => s.insert), ['kind:']);

@@ -119,6 +119,8 @@ pub struct General {
     pub remember_searches: bool,
     /// Keep Delete, Cut, Rename and Create shortcut in the Windows menu. Off: Buster never changes files from its results.
     pub native_changes: bool,
+    /// Allow searching inside text files (`content:`): files are read from the disk while a search runs. Off by default.
+    pub content_search: bool,
 }
 
 impl Default for General {
@@ -132,6 +134,7 @@ impl Default for General {
             show_hidden: true,
             remember_searches: true,
             native_changes: false,
+            content_search: false,
         }
     }
 }

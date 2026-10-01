@@ -5,11 +5,13 @@
 //! now and by a service later (ADR D1).
 
 mod cache;
+mod content;
 
 pub use buster_core::Facets;
 use buster_core::{Builder, Change, ExtStat, Generation, Index, Query, ScopeRules, ScopeState};
 use buster_ntfs::{JournalState, NtfsError, Volume, WatchEnd};
 use buster_walk::{DriveInfo, DriveKind};
+pub use content::{ContentJob, Progress};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -1137,6 +1139,8 @@ pub struct Filters {
     pub attr_all: u32,
     pub attr_any: u32,
     pub attr_none: u32,
+    /// Texts a file must contain ("search inside files"); the rest of the query narrows which files are read.
+    pub content: Vec<String>,
 }
 
 impl Filters {
@@ -1186,6 +1190,8 @@ enum Mode {
     FullSort,
     /// Best match first: every match is ranked, ordered lazily like the size sort.
     Ranked,
+    /// Search inside files: matches arrive while background threads read the candidates, in the order found.
+    Content,
 }
 
 pub struct Session {
@@ -1201,6 +1207,17 @@ pub struct Session {
     sorted_upto: usize,
     /// Ranked: `rank` keys packed with their ids, partly sorted like `ids`.
     ranked: Vec<u64>,
+    /// Content mode: the background search that feeds `ids`.
+    job: Option<Arc<ContentJob>>,
+}
+
+impl Drop for Session {
+    /// A search that is replaced stops reading files.
+    fn drop(&mut self) {
+        if let Some(j) = &self.job {
+            j.cancel();
+        }
+    }
 }
 
 /// Windows FILETIME to Unix milliseconds (0 stays 0).
@@ -1222,7 +1239,26 @@ impl Session {
         first_page: usize,
     ) -> Session {
         let q = f.query(query);
+        let job = (!f.content.is_empty()).then(|| {
+            // folders cannot contain text; a type the query names (ext:, kind:, the Type menu) replaces "text files"
+            let files = Filters {
+                attr_none: f.attr_none | 0x10,
+                ..f.clone()
+            };
+            let mut ids = gen.search_first(&files.query(query), usize::MAX);
+            // a folder named in the search (in:, a path) is a deliberate choice; otherwise leave caches and packages out
+            if !query.contains(['\\', '/']) {
+                ids = gen.without_noise_folders(ids);
+            }
+            let any_type = f.kinds != 0 || !f.exts.is_empty();
+            ContentJob::start(
+                gen.clone(),
+                content::candidates(&gen, ids, any_type),
+                &f.content,
+            )
+        });
         let mode = match key {
+            _ if job.is_some() => Mode::Content,
             SortKey::None | SortKey::Name | SortKey::Relevance if q.is_listing() => Mode::Listing,
             SortKey::None => Mode::Scan,
             SortKey::Relevance => Mode::Ranked,
@@ -1239,8 +1275,10 @@ impl Session {
             mode,
             sorted_upto: 0,
             ranked: Vec::new(),
+            job,
         };
         match mode {
+            Mode::Content => s.sync(),
             Mode::Scan | Mode::Listing => s.fill(first_page),
             Mode::TopK => {
                 s.ids = s.gen.search_first(&s.q, usize::MAX);
@@ -1273,7 +1311,25 @@ impl Session {
         self.ensure_sorted(upto);
     }
 
+    /// Content mode: take over the matches the background search has found so far.
+    fn sync(&mut self) {
+        if let Some(j) = &self.job {
+            let (new, finished) = j.matches_from(self.ids.len());
+            self.ids.extend(new);
+            self.complete = finished;
+        }
+    }
+
+    /// The running "search inside files", if this session is one.
+    pub fn content_job(&self) -> Option<Arc<ContentJob>> {
+        self.job.clone()
+    }
+
     fn fill(&mut self, upto: usize) {
+        self.sync();
+        if self.mode == Mode::Content {
+            return; // the background search fills `ids`; a name scan would replace them
+        }
         if self.mode == Mode::Ranked || self.complete || self.ids.len() >= upto {
             return;
         }
@@ -1344,7 +1400,8 @@ impl Session {
     }
 
     /// Matches known so far, and whether that is the exact total.
-    pub fn known(&self) -> (usize, bool) {
+    pub fn known(&mut self) -> (usize, bool) {
+        self.sync();
         (self.ids.len(), self.complete)
     }
 
@@ -1622,7 +1679,7 @@ mod tests {
             ..Default::default()
         };
         for text in ["", "file1", "file12 dat", "nothing"] {
-            let s = Session::new(g.clone(), text, &f, SortKey::Size, true, 5);
+            let mut s = Session::new(g.clone(), text, &f, SortKey::Size, true, 5);
             let all = s.known().0;
             assert!(s.known().1);
             assert_eq!(count_matches(&g, text, &f), all, "query {text:?}");

@@ -6,7 +6,7 @@ export type CustomType = { id: string; name: string; extensions: string[] };
 /** What gets indexed. `include` only counts in `folders` mode; the skip flags map to fixed folder-name rules in the backend. */
 export type Indexing = { mode: 'all' | 'folders'; include: string[]; exclude: string[]; skipSystem: boolean; skipAppData: boolean; skipDev: boolean };
 /** `hotkeyTarget`: what the global shortcut opens, the small quick search bar or the main window. */
-export type General = { startWithWindows: boolean; startMinimized: boolean; closeToTray: boolean; hotkey: string; hotkeyTarget: 'quick' | 'window'; showHidden: boolean; rememberSearches: boolean; nativeChanges: boolean };
+export type General = { startWithWindows: boolean; startMinimized: boolean; closeToTray: boolean; hotkey: string; hotkeyTarget: 'quick' | 'window'; showHidden: boolean; rememberSearches: boolean; nativeChanges: boolean; contentSearch: boolean };
 /** A saved search is one piece of text: the words and the filters (`report kind:pdf modified:7d`). */
 export type SavedSearch = { name: string; query: string };
 export type Settings = {
@@ -32,7 +32,7 @@ export type Settings = {
 
 export const DEFAULT_ACCENT = '#4f46e5';
 export const DEFAULT_INDEXING: Indexing = { mode: 'all', include: [], exclude: [], skipSystem: false, skipAppData: false, skipDev: false };
-export const DEFAULT_GENERAL: General = { startWithWindows: false, startMinimized: false, closeToTray: false, hotkey: '', hotkeyTarget: 'quick', showHidden: true, rememberSearches: true, nativeChanges: false };
+export const DEFAULT_GENERAL: General = { startWithWindows: false, startMinimized: false, closeToTray: false, hotkey: '', hotkeyTarget: 'quick', showHidden: true, rememberSearches: true, nativeChanges: false, contentSearch: false };
 export const DEFAULT_SETTINGS: Settings = {
   version: 1,
   theme: 'system',

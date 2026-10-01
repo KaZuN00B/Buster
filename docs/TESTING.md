@@ -128,3 +128,9 @@ Never publish screenshots or logs that contain real file names or paths. Use gen
 - The mock backend records the `shell_menu` call, so the context-menu item and Shift+F10 can be checked in a browser (`shell-test.mjs`).
 - On the real app (`rt11.mjs`) the script moves the mouse, opens the native menu, takes a screenshot of it, closes it with Esc, then opens it again and types `r` to run Properties and checks that the Properties window appears. It only types while the call is still waiting, so keys never go to another program. Look at the two screenshots: with the setting off there must be no Cut, Rename, Create shortcut or Delete; with it on they must be there.
 - It needs a free desktop: do not use the mouse or keyboard while it runs.
+
+## Testing search inside files
+
+- `cargo test -p buster-engine content` covers matching (case, phrases across a line break, Unicode, UTF-16 and BOM, binary skip), a real job over temporary files, cancelling, and sessions (name part narrows the files, several texts, sort key ignored).
+- `content-test.mjs` drives the UI against the mock backend: off by default, the Settings switch, progress with Stop, the final count.
+- `rt12.mjs` on the real app (progress events are read inside the page): off by default, text/code/UTF-16 found, binary and non-matching skipped, two texts, a named type, export, a big search that is replaced (its events must stop), Stop, and a full timed run over the whole index. It pauses live updates first so the window does not replace the search under test.

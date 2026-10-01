@@ -1,0 +1,436 @@
+//! "Search inside files": read the candidate files from the disk and keep those that contain every search text.
+//!
+//! No content index exists. The name, folder, type, size and date parts of the query first narrow the index to a list of
+//! candidate files; this module then reads them on a few background threads, so results appear while the search runs and
+//! nothing is stored or kept up to date. Candidates are text and code files up to `MAX_BYTES`, unless the query names a
+//! type itself (`ext:`, `kind:`), and a file that looks binary is skipped.
+
+use buster_core::{kind, Generation};
+use rayon::prelude::*;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Largest file that is read (the start of a bigger file is not searched: it is skipped).
+pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// How many files are read at the same time.
+const THREADS: usize = 4;
+
+/// Extensions of text files that `kind` does not call text.
+const EXTRA_TEXT: [&str; 14] = [
+    "csv",
+    "tsv",
+    "svg",
+    "env",
+    "gitignore",
+    "lock",
+    "srt",
+    "vtt",
+    "tex",
+    "bib",
+    "rst",
+    "adoc",
+    "properties",
+    "gradle",
+];
+
+/// Where a running search is.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub searched: usize,
+    pub total: usize,
+    pub matches: usize,
+    pub finished: bool,
+}
+
+pub struct ContentJob {
+    total: usize,
+    searched: AtomicUsize,
+    matches: Mutex<Vec<u32>>,
+    finished: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+/// A search text, lower-cased once. `ascii` texts are looked for in an ASCII-lower-cased copy of the bytes.
+struct Term {
+    bytes: Vec<u8>,
+    ascii: bool,
+}
+
+impl ContentJob {
+    /// Start reading `candidates` (global ids of `gen`) for files that contain all of `texts`.
+    pub fn start(gen: Arc<Generation>, candidates: Vec<u32>, texts: &[String]) -> Arc<ContentJob> {
+        let job = Arc::new(ContentJob {
+            total: candidates.len(),
+            searched: AtomicUsize::new(0),
+            matches: Mutex::new(Vec::new()),
+            finished: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+        });
+        let terms: Vec<Term> = texts
+            .iter()
+            .map(|t| {
+                let lower = t.to_lowercase();
+                Term {
+                    ascii: lower.is_ascii(),
+                    bytes: lower.into_bytes(),
+                }
+            })
+            .collect();
+        let me = job.clone();
+        std::thread::spawn(move || {
+            if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(THREADS).build() {
+                pool.install(|| {
+                    candidates.par_chunks(64).for_each(|chunk| {
+                        for &g in chunk {
+                            if me.cancelled.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if file_has_all(&gen.path(g), &terms) {
+                                me.matches.lock().unwrap().push(g);
+                            }
+                            me.searched.fetch_add(1, Ordering::Relaxed);
+                        }
+                    });
+                });
+            }
+            me.finished.store(true, Ordering::Release);
+        });
+        job
+    }
+
+    /// Stop reading; matches found so far stay.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn progress(&self) -> Progress {
+        // finished first: when it is set, every match is already in the list
+        let finished = self.finished.load(Ordering::Acquire);
+        Progress {
+            searched: self.searched.load(Ordering::Relaxed).min(self.total),
+            total: self.total,
+            matches: self.matches.lock().unwrap().len(),
+            finished,
+        }
+    }
+
+    /// The matches from position `from` on, in the order they were found, and whether the search had finished before
+    /// they were read (so there is nothing more to come).
+    pub fn matches_from(&self, from: usize) -> (Vec<u32>, bool) {
+        let finished = self.finished.load(Ordering::Acquire);
+        let m = self.matches.lock().unwrap();
+        (m.get(from..).unwrap_or(&[]).to_vec(), finished)
+    }
+}
+
+/// Files the index lists that are worth reading: not folders, not empty, not too big, and text unless the query chose a type.
+pub fn candidates(gen: &Generation, ids: Vec<u32>, any_type: bool) -> Vec<u32> {
+    ids.into_iter()
+        .filter(|&g| {
+            let size = gen.size(g);
+            !gen.is_dir(g)
+                && size > 0
+                && size <= MAX_BYTES
+                && (any_type || is_text(gen.kind(g), &gen.name(g)))
+        })
+        .collect()
+}
+
+fn is_text(k: u8, name: &str) -> bool {
+    k == kind::TEXT
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, e)| EXTRA_TEXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Does the file at `path` contain every term? Unreadable and binary files do not.
+fn file_has_all(path: &str, terms: &[Term]) -> bool {
+    let Ok(f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut data = Vec::new();
+    if f.take(MAX_BYTES).read_to_end(&mut data).is_err() {
+        return false;
+    }
+    contains_all(&data, terms)
+}
+
+fn contains_all(data: &[u8], terms: &[Term]) -> bool {
+    let text: Vec<u8> = match data {
+        [0xFF, 0xFE, rest @ ..] => decode16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => decode16(rest, u16::from_be_bytes),
+        _ => {
+            let data = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
+            if data[..data.len().min(4096)].contains(&0) {
+                return false; // binary
+            }
+            if terms.iter().all(|t| t.ascii) {
+                data.to_ascii_lowercase()
+            } else {
+                String::from_utf8_lossy(data).to_lowercase().into_bytes()
+            }
+        }
+    };
+    terms
+        .iter()
+        .all(|t| memchr::memmem::find(&text, &t.bytes).is_some())
+}
+
+/// UTF-16 text as lower-case UTF-8.
+fn decode16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Vec<u8> {
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
+    String::from_utf16_lossy(&units).to_lowercase().into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terms(t: &[&str]) -> Vec<Term> {
+        t.iter()
+            .map(|s| {
+                let l = s.to_lowercase();
+                Term {
+                    ascii: l.is_ascii(),
+                    bytes: l.into_bytes(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn matches_text_ignoring_case_and_needs_every_term() {
+        let t = b"The Quick brown fox\r\njumps over the lazy dog";
+        assert!(contains_all(t, &terms(&["quick"])));
+        assert!(contains_all(t, &terms(&["QUICK brown", "lazy"])));
+        assert!(
+            contains_all(t, &terms(&["fox\r\njumps"])),
+            "a phrase may span a line break"
+        );
+        assert!(!contains_all(t, &terms(&["quick", "cat"])));
+        assert!(
+            !contains_all(t, &terms(&["quick  brown"])),
+            "spaces are literal"
+        );
+    }
+
+    #[test]
+    fn non_ascii_text_utf16_and_bom() {
+        assert!(contains_all("Crème Brûlée".as_bytes(), &terms(&["brûlée"])));
+        assert!(
+            contains_all("CRÈME".as_bytes(), &terms(&["crème"])),
+            "Unicode case folding"
+        );
+        let mut u16le = vec![0xFF, 0xFE];
+        for u in "Hello World é".encode_utf16() {
+            u16le.extend(u.to_le_bytes());
+        }
+        assert!(
+            contains_all(&u16le, &terms(&["world é"])),
+            "UTF-16 with a BOM is read as text"
+        );
+        let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+        with_bom.extend(b"needle");
+        assert!(contains_all(&with_bom, &terms(&["needle"])));
+    }
+
+    #[test]
+    fn binary_files_are_skipped() {
+        let mut b = b"MZ\x90\x00 needle inside an exe".to_vec();
+        assert!(!contains_all(&b, &terms(&["needle"])));
+        b.clear();
+        b.extend(b"plain needle");
+        assert!(contains_all(&b, &terms(&["needle"])));
+        assert!(!contains_all(b"", &terms(&["x"])));
+    }
+
+    #[test]
+    fn a_job_reads_real_files_and_can_be_cancelled() {
+        use buster_core::{Builder, FileRecord, Index};
+        // not under the temp folder: AppData is one of the folders a content search leaves out
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("content-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = [
+            ("a.txt", "alpha needle here"),
+            ("b.txt", "nothing"),
+            ("c.rs", "NEEDLE in code"),
+        ];
+        for (n, c) in files {
+            std::fs::write(dir.join(n), c).unwrap();
+        }
+        std::fs::write(dir.join("d.bin"), b"\0\0needle").unwrap();
+        std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+        std::fs::write(
+            dir.join("node_modules").join("n.txt"),
+            "needle in a package",
+        )
+        .unwrap();
+        // index the temp folder the way a scan would: the folder chain, then its files
+        let mut b = Builder::default();
+        let root = dir.to_string_lossy().to_string();
+        let mut parts = root.split('\\');
+        let drive = parts.next().unwrap().to_string(); // "C:"
+        b.push(&FileRecord {
+            volume: drive.as_bytes()[0],
+            file_id: 5,
+            parent_id: 5,
+            name: ".",
+            size: 0,
+            mtime: 0,
+            ctime: 0,
+            attrs: 0x10,
+        });
+        let mut parent = 5u64;
+        let mut id = 100u64;
+        for p in parts {
+            b.push(&FileRecord {
+                volume: drive.as_bytes()[0],
+                file_id: id,
+                parent_id: parent,
+                name: p,
+                size: 0,
+                mtime: 0,
+                ctime: 0,
+                attrs: 0x10,
+            });
+            parent = id;
+            id += 1;
+        }
+        let all = ["a.txt", "b.txt", "c.rs", "d.bin"];
+        for n in all {
+            let size = std::fs::metadata(dir.join(n)).unwrap().len();
+            b.push(&FileRecord {
+                volume: drive.as_bytes()[0],
+                file_id: id,
+                parent_id: parent,
+                name: n,
+                size,
+                mtime: 0,
+                ctime: 0,
+                attrs: 0,
+            });
+            id += 1;
+        }
+        let nm = id;
+        b.push(&FileRecord {
+            volume: drive.as_bytes()[0],
+            file_id: nm,
+            parent_id: parent,
+            name: "node_modules",
+            size: 0,
+            mtime: 0,
+            ctime: 0,
+            attrs: 0x10,
+        });
+        b.push(&FileRecord {
+            volume: drive.as_bytes()[0],
+            file_id: nm + 1,
+            parent_id: nm,
+            name: "n.txt",
+            size: 19,
+            mtime: 0,
+            ctime: 0,
+            attrs: 0,
+        });
+        let idx = Index::new(b.finish());
+        let gen = idx.load();
+        let ids: Vec<u32> = (0..gen.len() as u32).collect();
+        let text_only = candidates(&gen, ids.clone(), false);
+        assert_eq!(
+            text_only.len(),
+            4,
+            "folders and the .bin file are not candidates: {text_only:?}"
+        );
+        let job = ContentJob::start(
+            gen.clone(),
+            candidates(&gen, ids, true),
+            &["needle".to_string()],
+        );
+        let t = std::time::Instant::now();
+        while !job.progress().finished && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (m, done) = job.matches_from(0);
+        assert!(done);
+        let mut names: Vec<String> = m.iter().map(|&g| gen.name(g).to_string()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["a.txt", "c.rs", "n.txt"],
+            "the binary file is skipped even when any type is allowed"
+        );
+        assert_eq!(job.progress().searched, 5);
+        let job2 = ContentJob::start(
+            gen.clone(),
+            (0..gen.len() as u32).collect(),
+            &["needle".to_string()],
+        );
+        job2.cancel();
+        let t = std::time::Instant::now();
+        while !job2.progress().finished && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(job2.progress().finished, "a cancelled job still ends");
+        // through a session: the rest of the query narrows the files that are read, results arrive while it runs
+        // a plain search leaves the package folder out; naming a folder in the query (a path) is a deliberate choice
+        let f1 = crate::Filters {
+            content: vec!["needle".into()],
+            ..Default::default()
+        };
+        let mut plain =
+            crate::Session::new(gen.clone(), "txt", &f1, crate::SortKey::None, false, 10);
+        let mut scoped = crate::Session::new(
+            gen.clone(),
+            "txt buster-engine\\content-test",
+            &f1,
+            crate::SortKey::None,
+            false,
+            10,
+        );
+        let wait = |s: &mut crate::Session| {
+            let t = std::time::Instant::now();
+            while !s.known().1 && t.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        wait(&mut plain);
+        wait(&mut scoped);
+        assert_eq!(plain.known(), (1, true), "node_modules is left out");
+        assert_eq!(
+            scoped.known(),
+            (2, true),
+            "unless the search names a folder"
+        );
+        let f = crate::Filters {
+            content: vec!["NEEDLE".into()],
+            ..Default::default()
+        };
+        let mut s = crate::Session::new(gen.clone(), "", &f, crate::SortKey::None, false, 10);
+        let _ = s.rows(0, 10); // reading rows while the search runs must not replace what it finds
+        wait(&mut s);
+        assert_eq!(
+            s.known(),
+            (2, true),
+            "text files only by default (the .bin file is not a candidate)"
+        );
+        let mut s = crate::Session::new(gen.clone(), "txt", &f, crate::SortKey::Name, true, 10);
+        wait(&mut s);
+        let rows: Vec<String> = s.rows(0, 10).into_iter().map(|r| r.name).collect();
+        assert_eq!(
+            rows,
+            ["a.txt"],
+            "the name part narrows the candidates, the sort key is ignored"
+        );
+        let both = crate::Filters {
+            content: vec!["needle".into(), "alpha".into()],
+            ..Default::default()
+        };
+        let mut s = crate::Session::new(gen.clone(), "", &both, crate::SortKey::None, false, 10);
+        wait(&mut s);
+        assert_eq!(s.known(), (1, true), "every text must be in the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -4,7 +4,7 @@ import {
   PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files, ChevronDown, Check, ListFilter, SlidersHorizontal, Star, Download,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchArgs, type SearchReply, type SortKey, type Status, type VolumeInfo } from '../lib/api';
+import { api, KIND, on, PAGE, thumbUrl, type ContentProgress, type Row, type SearchArgs, type SearchReply, type SortKey, type Status, type VolumeInfo } from '../lib/api';
 import { FILTER_KINDS, tokenFilters } from '../lib/kinds';
 import { describeRules } from '../lib/rules';
 import { applySuggestion, fullQuery, parseTokens, removeToken, splitTokens, suggest } from '../lib/tokens';
@@ -92,6 +92,8 @@ export function SearchScreen({ status }: { status: Status }) {
   const [filters, setFilters] = useState<string[]>([]);
   const [reply, setReply] = useState<SearchReply | null>(null);
   const [total, setTotal] = useState<number | null>(null);
+  /** A search inside files that is still reading, or just finished. */
+  const [reading, setReading] = useState<ContentProgress | null>(null);
   const [sel, setSel] = useState(-1);
   const [, bump] = useState(0);
   const [lat, setLat] = useState<{ p50: number; p95: number } | null>(null);
@@ -153,7 +155,9 @@ export function SearchScreen({ status }: { status: Status }) {
   const colsRef = useRef(1);
 
   const run = useCallback(async (a: SearchArgs, t0: number, live = false) => {
+    if (live && a.content?.length) return; // the index changes all the time; do not restart a search that reads files
     const id = ++reqId.current;
+    setReading(null);
     try {
       const r = await api.search(a);
       if (id !== reqId.current) return; // a newer keystroke superseded this search
@@ -202,6 +206,16 @@ export function SearchScreen({ status }: { status: Status }) {
         counts.current.set(seq, total);
         if (counts.current.size > 8) counts.current.delete(counts.current.keys().next().value as number);
         if (seq === seqRef.current) setTotal(total);
+      }),
+      on.contentProgress((p) => {
+        if (p.seq !== seqRef.current) return;
+        setReading(p);
+        setReply((r) => (r && r.seq === p.seq ? { ...r, known: Math.max(r.known, p.matches), complete: p.finished } : r));
+        // pages that were cached while still filling would stay short: forget them so they load again
+        const keep = new Map([...pages.current].filter(([i, rows]) => rows.length === PAGE && i * PAGE + PAGE <= p.matches));
+        pages.current = keep;
+        inflight.current.clear();
+        bump((n) => n + 1);
       }),
       on.indexChanged(() => void rerun({}, true)),
       on.menu((id) => menuHandler.current(id)),
@@ -795,6 +809,15 @@ export function SearchScreen({ status }: { status: Status }) {
                   <p>Type to search by name, or pick a type above. Separate words to require all of them; use \ to match the path.</p>
                 </div>
               </div>
+            ) : count === 0 && reading && !reading.finished ? (
+              <div className="empty">
+                <div className="noresults">
+                  <h2>Searching inside files…</h2>
+                  <p>
+                    {formatInt(reading.searched)} of {formatInt(reading.total)} files read so far.
+                  </p>
+                </div>
+              </div>
             ) : count === 0 ? (
               <NoResults
                 query={query}
@@ -869,6 +892,14 @@ export function SearchScreen({ status }: { status: Status }) {
         {notice && (
           <span className="notice" role="status">
             {notice}
+          </span>
+        )}
+        {reading && !reading.finished && (
+          <span role="status">
+            Reading files: {formatInt(reading.searched)} of {formatInt(reading.total)}{' '}
+            <button className="link" onClick={() => void api.stopContent()}>
+              Stop
+            </button>
           </span>
         )}
         {reply && (

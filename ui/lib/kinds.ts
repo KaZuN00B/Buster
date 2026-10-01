@@ -44,5 +44,6 @@ export function tokenFilters(p: Parsed, base: Partial<SearchFilters> = {}): Sear
     attrAny: p.attrAny || undefined,
     attrNone: p.attrNone || undefined,
     hideHidden: base.hideHidden,
+    content: p.content.length ? p.content : undefined,
   };
 }

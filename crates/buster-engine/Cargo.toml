@@ -12,5 +12,7 @@ description = "Buster engine: volume scan orchestration, live watchers, status, 
 buster-core = { path = "../buster-core" }
 buster-ntfs = { path = "../buster-ntfs" }
 buster-walk = { path = "../buster-walk" }
+memchr = "2"
+rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

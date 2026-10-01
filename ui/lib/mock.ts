@@ -1,5 +1,5 @@
 // Browser-only test backend: `next dev` then open /?mock. Not used inside the Tauri app (MOCK is false there).
-import type { DriveInfo, ExportReply, FacetsReply, QuickReply, SearchFilters, VolumeInfo, DupReply, ExtStat, Explain, LogEntry, Library, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
+import type { DriveInfo, ExportReply, FacetsReply, QuickReply, SearchFilters, VolumeInfo, DupReply, ExtStat, Explain, LogEntry, Library, ContentProgress, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 
 export const MOCK = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(window.location.search).has('mock');
@@ -45,7 +45,10 @@ function record(what: string, data: unknown) {
   quickLog.push({ what, data });
   (window as unknown as { __quick: unknown }).__quick = quickLog;
 }
-const listeners: { count: ((c: { seq: number; total: number }) => void)[] } = { count: [] };
+const listeners: { count: ((c: { seq: number; total: number }) => void)[]; content: ((p: ContentProgress) => void)[] } = { count: [], content: [] };
+let mockContentOn = false;
+/** A probe runs searches that must not announce counts for the real search. */
+let probing = false;
 
 const COLORS = ['#888', '#e6a23c', '#4f8ef7', '#b85cf0', '#3fb68b', '#e5534b', '#2b6fe0', '#22a06b', '#e07b2b', '#7a8599', '#8d6e63', '#555'];
 function svg(i: number, px: number) {
@@ -74,7 +77,7 @@ export const mock = {
     applyHotkey: async (hotkey: string) => {
       if (hotkey === 'Win+Shift+F') throw 'Another program already uses this shortcut';
     },
-    search: async ({ query, kinds, exts, sort, desc, minSize, maxSize, afterMs, beforeMs }: SearchArgs): Promise<SearchReply> => {
+    search: async ({ query, kinds, exts, sort, desc, minSize, maxSize, afterMs, beforeMs, content }: SearchArgs): Promise<SearchReply> => {
       let problem: string | undefined;
       // `!word`, `a|b`, `*` and `?` patterns, `regex:` (as the real search reads them, roughly)
       const terms = query.split(/\s+/).filter(Boolean).map((w): ((n: string) => boolean) => {
@@ -105,6 +108,22 @@ export const mock = {
         const n = r.name.toLowerCase();
         if (terms.every((f) => f(n))) ids.push(i);
       }
+      if (content?.length) {
+        // pretend every fourth candidate contains the text, found a little at a time like the real search
+        if (!mockContentOn) return { seq: ++seq, rows: [], known: 0, complete: true, elapsedMs: 0, problem: 'searching inside files is off. Turn it on in Settings, General' };
+        const found = ids.filter((_, k) => k % 4 === 0).slice(0, 9);
+        current = found;
+        const s = ++seq;
+        const total = ids.length;
+        const step = (matches: number, searched: number, finished: boolean, delay: number) =>
+          setTimeout(() => {
+            listeners.content.forEach((f) => f({ seq: s, searched, total, matches, finished }));
+            if (finished) listeners.count.forEach((f) => f({ seq: s, total: matches }));
+          }, delay);
+        step(Math.min(5, found.length), Math.floor(total / 2), false, 150);
+        step(found.length, total, true, 350);
+        return { seq: s, rows: found.slice(0, 2).map(rowAt), known: Math.min(2, found.length), complete: false, elapsedMs: 1 };
+      }
       if (sort === 'name') ids.sort((a, b) => rowAt(a).name.localeCompare(rowAt(b).name));
       if (sort === 'size') ids.sort((a, b) => rowAt(a).size - rowAt(b).size);
       if (sort === 'modified') ids.sort((a, b) => rowAt(a).modified - rowAt(b).modified);
@@ -112,7 +131,7 @@ export const mock = {
       current = ids;
       seq++;
       const s = seq;
-      setTimeout(() => listeners.count.forEach((f) => f({ seq: s, total: ids.length })), 30);
+      if (!probing) setTimeout(() => listeners.count.forEach((f) => f({ seq: s, total: ids.length })), 30);
       return { seq, rows: ids.slice(0, 100).map(rowAt), known: Math.min(ids.length, 100), complete: ids.length <= 100, elapsedMs: performance.now() - t, problem };
     },
     page: async (s: number, offset: number): Promise<Row[]> => {
@@ -135,13 +154,16 @@ export const mock = {
     getVolumes: async (): Promise<VolumeInfo[]> => MOCK_VOLUMES,
     getSettings: async (): Promise<Settings> => {
       try {
-        return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('buster.mock.settings') ?? '{}') };
+        const s = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem('buster.mock.settings') ?? '{}') };
+        mockContentOn = s.general.contentSearch;
+        return s;
       } catch {
         return DEFAULT_SETTINGS;
       }
     },
     setSettings: async (s: Settings): Promise<Settings> => {
       localStorage.setItem('buster.mock.settings', JSON.stringify(s));
+      mockContentOn = s.general.contentSearch;
       return s;
     },
     settingsInfo: async (): Promise<SettingsInfo> => ({ path: 'C:\\Users\\Demo\\AppData\\Roaming\\Buster\\settings.json', portable: false, cache: 'C:\\Users\\Demo\\AppData\\Local\\Buster\\index.bin' }),
@@ -164,6 +186,7 @@ export const mock = {
       return added;
     },
     shellMenu: async (seq: number, positions: number[], extended = false) => void record('shellmenu', { seq, positions, extended }),
+    stopContent: async () => void record('stopcontent', {}),
     libraryList: async (): Promise<Library> => structuredClone(mockLib),
     libraryOpen: async (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => {
       record('libopen', { kind, index, action });
@@ -231,7 +254,9 @@ export const mock = {
     probe: async (variants: { query: string; filters: SearchFilters }[]): Promise<number[]> => {
       const keep = [current, seq];
       const out: number[] = [];
+      probing = true;
       for (const v of variants) out.push((await mock.api.search({ ...v.filters, query: v.query, sort: 'none', desc: false })).known);
+      probing = false;
       [current, seq] = keep as [number[], number];
       return out;
     },
@@ -263,6 +288,10 @@ export const mock = {
     },
     count: async (f: (c: { seq: number; total: number }) => void) => {
       listeners.count.push(f);
+      return () => {};
+    },
+    contentProgress: async (f: (p: ContentProgress) => void) => {
+      listeners.content.push(f);
       return () => {};
     },
     indexChanged: async (f: () => void) => {

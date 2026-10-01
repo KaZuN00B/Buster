@@ -249,6 +249,9 @@ export function GeneralPanel({ s, update, live }: P & { live: boolean }) {
           </button>
         )}
       </Row>
+      <Row label="Search inside files" hint="Lets you type content:word to find text and code files that contain it. Buster reads the files from the disk while the search runs, so it takes seconds, not milliseconds; nothing is stored. Narrow it with other words or filters (content:invoice kind:code in:projects) to make it faster.">
+        <Switch on={g.contentSearch} onChange={(contentSearch) => void change({ contentSearch })} label="Search inside files" />
+      </Row>
       <Row label="Delete and rename in the Windows menu" hint="The Windows menu (right-click, Windows menu) hides Delete, Cut, Rename and Create shortcut unless you turn this on. Buster itself never changes files from its results.">
         <Switch on={g.nativeChanges} onChange={(nativeChanges) => void change({ nativeChanges })} label="Delete and rename in the Windows menu" />
       </Row>

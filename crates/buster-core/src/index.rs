@@ -572,6 +572,33 @@ impl Generation {
             .collect()
     }
 
+    /// `ids` without the files inside folders that hold packages, caches and system files: the folders `rank` pushes
+    /// down, plus the Rust, Python and Java package stores. Reading those for text is slow and rarely what anyone wants.
+    pub fn without_noise_folders(&self, ids: Vec<u32>) -> Vec<u32> {
+        let extra = [
+            ".cargo",
+            ".rustup",
+            "site-packages",
+            ".gradle",
+            ".m2",
+            ".npm",
+        ];
+        let skip: Vec<Vec<u8>> = RANK_SKIP_NAMES
+            .iter()
+            .chain(&extra)
+            .map(|s| fold(s))
+            .collect();
+        let root_skip: Vec<Vec<u8>> = RANK_SKIP_ROOT.iter().map(|s| fold(s)).collect();
+        let mut memo = HashMap::new();
+        ids.into_iter()
+            .filter(|&g| {
+                !self
+                    .parent_of(g)
+                    .is_some_and(|p| self.dir_skipped(p, &skip, &root_skip, &mut memo, 0))
+            })
+            .collect()
+    }
+
     /// The best `k` matches of `q` in `rank` order without ranking every match. The names that start with the first
     /// search word are the best matches (class 0 or 1), so when at least `k` of them satisfy the whole query they
     /// are exactly the top `k`. None when there are fewer: rank everything instead.

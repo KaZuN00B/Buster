@@ -48,6 +48,25 @@ struct SearchReply {
     problem: Option<String>,
 }
 
+/// Where a search inside files is, pushed while it runs.
+#[derive(Serialize, Clone)]
+struct ContentEvent {
+    seq: u64,
+    #[serde(flatten)]
+    progress: buster_engine::Progress,
+}
+
+/// Texts to look for inside files: trimmed, no control characters, at most 5 of at most 200 bytes.
+fn clean_content(texts: &[String]) -> Vec<String> {
+    texts
+        .iter()
+        .map(|t| t.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t.len() <= 200)
+        .take(5)
+        .collect()
+}
+
 #[derive(Serialize, Clone)]
 struct CountEvent {
     seq: u64,
@@ -106,12 +125,47 @@ fn search(
     let seq = state.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let t = std::time::Instant::now();
     let limit = (limit as usize).clamp(1, MAX_PAGE);
+    let filters = Filters {
+        content: clean_content(&filters.content),
+        ..filters
+    };
+    if !filters.content.is_empty() && !state.settings.lock().unwrap().general.content_search {
+        return Ok(SearchReply {
+            seq,
+            rows: Vec::new(),
+            known: 0,
+            complete: true,
+            elapsed_ms: 0.0,
+            problem: Some("searching inside files is off. Turn it on in Settings, General".into()),
+        });
+    }
     let mut s = Session::new(gen, &query, &filters, sort, desc, limit);
     let rows = s.rows(0, limit);
     let (known, complete) = s.known();
     let problem = s.problem();
     let elapsed_ms = t.elapsed().as_secs_f64() * 1e3;
-    if !complete {
+    if let Some(job) = s.content_job() {
+        // files are being read: report progress until it ends or a newer search replaces this one
+        let (handle, newest) = (app.clone(), state.seq.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let progress = job.progress();
+            if newest.load(Ordering::SeqCst) != seq {
+                break;
+            }
+            let _ = handle.emit("content-progress", ContentEvent { seq, progress });
+            if progress.finished {
+                let _ = handle.emit(
+                    "search-count",
+                    CountEvent {
+                        seq,
+                        total: progress.matches,
+                    },
+                );
+                break;
+            }
+        });
+    } else if !complete {
         // Exact total is computed off the request path and pushed when ready (skipped if a newer search superseded this one).
         let job = s.count_job();
         let handle = app.clone();
@@ -135,6 +189,16 @@ fn search(
 struct Variant {
     query: String,
     filters: Filters,
+}
+
+/// Stop reading files for the current "search inside files"; what was found so far stays.
+#[tauri::command]
+fn stop_content(state: State<'_, AppState>) {
+    if let Some((_, s)) = state.session.lock().unwrap().as_ref() {
+        if let Some(job) = s.content_job() {
+            job.cancel();
+        }
+    }
 }
 
 /// How many files each of a few queries would match, without touching the current search. The UI uses it to say
@@ -1332,6 +1396,7 @@ fn main() {
             reveal,
             open_item,
             shell_menu,
+            stop_content,
             library::pin_selection,
             library::library_list,
             library::library_open,

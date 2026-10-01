@@ -31,6 +31,8 @@ export type SearchFilters = {
   attrAll?: number;
   attrAny?: number;
   attrNone?: number;
+  /** Texts a file must contain (search inside files). */
+  content?: string[];
   hideHidden?: boolean;
 };
 export type SearchArgs = SearchFilters & { query: string; sort: SortKey; desc: boolean };
@@ -44,6 +46,7 @@ export type DupReply = { seq: number; groups: DupGroup[]; totalGroups: number; t
 export type TrashReply = { trashed: number; freed: number; failed: { group: number; file: number; error: string }[] };
 export type VerifyReply = { hashes: (string | null)[]; identical: boolean };
 export type Explain = { state: 'indexed' | 'skipped' | 'missing' | 'pending' | 'unknown' | 'invalid'; message: string };
+export type ContentProgress = { seq: number; searched: number; total: number; matches: number; finished: boolean };
 export type LogEntry = { atMs: number; text: string };
 export type LibItem = { name: string; path: string; isDir: boolean; exists: boolean };
 export type Library = { pinned: LibItem[]; recent: LibItem[] };
@@ -80,6 +83,7 @@ const wire = (a: SearchFilters) => ({
   attrAny: a.attrAny,
   attrNone: a.attrNone,
   hideHidden: a.hideHidden,
+  content: a.content,
 });
 
 const real = {
@@ -126,6 +130,7 @@ const real = {
   activityLog: () => invoke<LogEntry[]>('activity_log'),
   pinSelection: (seq: number, positions: number[]) => invoke<number>('pin_selection', { seq, positions }),
   shellMenu: (seq: number, positions: number[], extended = false) => invoke<void>('shell_menu', { seq, positions, extended }),
+  stopContent: () => invoke<void>('stop_content'),
   libraryList: () => invoke<Library>('library_list'),
   libraryOpen: (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => invoke<void>('library_open', { kind, index, action }),
   libraryUnpin: (index: number) => invoke<void>('library_unpin', { index }),
@@ -145,6 +150,8 @@ export const on = MOCK
   : {
       status: (f: (s: Status) => void): Promise<UnlistenFn> => listen<Status>('engine-status', (e) => f(e.payload)),
       count: (f: (c: { seq: number; total: number }) => void): Promise<UnlistenFn> => listen<{ seq: number; total: number }>('search-count', (e) => f(e.payload)),
+      /** A search inside files is reading: how far it is and how many files matched so far. */
+      contentProgress: (f: (p: ContentProgress) => void): Promise<UnlistenFn> => listen<ContentProgress>('content-progress', (e) => f(e.payload)),
       indexChanged: (f: () => void): Promise<UnlistenFn> => listen('index-changed', () => f()),
       volumes: (f: (v: VolumeInfo[]) => void): Promise<UnlistenFn> => listen<VolumeInfo[]>('volumes-changed', (e) => f(e.payload)),
       menu: (f: (id: string) => void): Promise<UnlistenFn> => listen<string>('menu', (e) => f(e.payload)),

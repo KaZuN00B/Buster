@@ -9,24 +9,25 @@ Buster finds files and folders on your computer instantly and helps you clean up
 3. [The main window](#the-main-window)
 4. [Searching](#searching)
 5. [Typing filters](#typing-filters)
-6. [Narrowing a search](#narrowing-a-search)
-7. [Saved and recent searches](#saved-and-recent-searches)
-8. [When nothing matches](#when-nothing-matches)
-9. [Filtering by type, size and date](#filtering-by-type-size-and-date)
-10. [Views, thumbnails and the preview pane](#views-thumbnails-and-the-preview-pane)
-11. [Working with results](#working-with-results)
-12. [The quick search bar](#the-quick-search-bar)
-13. [File types](#file-types)
-14. [Finding duplicates](#finding-duplicates)
-15. [Largest files](#largest-files)
-16. [Choosing what to index](#choosing-what-to-index)
-17. [Checking what Buster knows](#checking-what-buster-knows)
-18. [Drives](#drives)
-19. [Starting with Windows, the tray and the shortcut](#starting-with-windows-the-tray-and-the-shortcut)
-20. [Settings](#settings)
-21. [Menus and shortcuts](#menus-and-shortcuts)
-22. [Troubleshooting and FAQ](#troubleshooting-and-faq)
-23. [Uninstalling](#uninstalling)
+6. [Searching inside files](#searching-inside-files)
+7. [Narrowing a search](#narrowing-a-search)
+8. [Saved and recent searches](#saved-and-recent-searches)
+9. [When nothing matches](#when-nothing-matches)
+10. [Filtering by type, size and date](#filtering-by-type-size-and-date)
+11. [Views, thumbnails and the preview pane](#views-thumbnails-and-the-preview-pane)
+12. [Working with results](#working-with-results)
+13. [The quick search bar](#the-quick-search-bar)
+14. [File types](#file-types)
+15. [Finding duplicates](#finding-duplicates)
+16. [Largest files](#largest-files)
+17. [Choosing what to index](#choosing-what-to-index)
+18. [Checking what Buster knows](#checking-what-buster-knows)
+19. [Drives](#drives)
+20. [Starting with Windows, the tray and the shortcut](#starting-with-windows-the-tray-and-the-shortcut)
+21. [Settings](#settings)
+22. [Menus and shortcuts](#menus-and-shortcuts)
+23. [Troubleshooting and FAQ](#troubleshooting-and-faq)
+24. [Uninstalling](#uninstalling)
 
 ## Getting started
 
@@ -88,9 +89,25 @@ Next to plain words the search box understands filters written as `key:value`. E
 | `modified:7d` | Changed in the last 7 days. Also `today`, `yesterday`, `thisweek`, `lastmonth`, `thisyear`, `2h`, `3w`, `6m`, `1y`. Dates work too: `2025`, `2025-03`, `2025-03-14`, `2025-01..2025-03`, `>2025-06` (after) and `<2025-06` (before). For ages, `>1y` means older than a year. Short form `dm:`. |
 | `created:2025` | The same for the creation date. Short form `dc:`. |
 | `in:downloads` | Inside a folder with this name, anywhere on the drive. `in:"my docs"` and `in:D:\Work` work too. |
+| `content:invoice` | Files that contain this text (needs Settings, General, Search inside files; see [Searching inside files](#searching-inside-files)). |
 | `is:hidden` | Files with an attribute: `hidden`, `system`, `readonly`, `compressed`, `encrypted`, `link`, `cloud` (only in the cloud, for example OneDrive files that are not downloaded), `local`, `folder` or `file`. A `!` in front reverses it: `!is:hidden`. |
 
 While you type, Buster offers completions under the box and **Tab** takes the first one. With an empty box it shows a few filters to try. A filter it cannot read appears as a dashed chip that says why. Example: `invoice kind:pdf modified:thisyear in:documents`.
+
+## Searching inside files
+
+Buster normally matches names and paths. With **Settings → General → Search inside files** turned on you can also look for text *inside* files: `content:invoice` finds text and code files that contain the word invoice, ignoring case. `content:"net 30"` looks for a phrase, and several `content:` filters must all be in the file.
+
+How it works, and what to expect:
+
+- Buster reads the files from the disk while the search runs, a few at a time. Results appear as they are found, the status bar shows how many files have been read, and **Stop** ends the search with what was found so far. Nothing is stored and nothing needs keeping up to date, but it takes seconds rather than milliseconds.
+- The rest of your search narrows which files are read, so make it as specific as you can: `content:invoice kind:code in:projects modified:1y` reads far fewer files than `content:invoice` alone. A search that finds nothing by name still reads every candidate.
+- By default it reads text and code files up to 2 MB (the same kinds as the Text and code type, plus CSV, SVG, logs and similar). Name a type yourself (`ext:docx`, the Type menu) to read other extensions; a file that looks binary is always skipped, and so are Word, PDF and Excel files, which are not plain text.
+- Folders that hold packages, caches and system files (`node_modules`, `.git`, `.cargo`, `site-packages`, `AppData`, `Windows`, `Program Files` and similar) are not read, unless your search names a folder (`in:`, or a path with a backslash).
+- UTF-8 and UTF-16 text are understood.
+- Results come in the order they are found, so sorting does not apply while a search inside files is the current one. Changes on the disk do not restart it.
+- The quick search bar does not search inside files: press Alt + Enter to continue in the main window.
+- It is off by default because it reads many files. While it is off, `content:` says so.
 
 ## Narrowing a search
 

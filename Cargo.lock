@@ -375,6 +375,8 @@ dependencies = [
  "buster-core",
  "buster-ntfs",
  "buster-walk",
+ "memchr",
+ "rayon",
  "serde",
  "serde_json",
 ]

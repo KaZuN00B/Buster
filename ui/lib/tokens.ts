@@ -17,6 +17,8 @@ export type Parsed = {
   attrAll: number;
   attrAny: number;
   attrNone: number;
+  /** Texts a file must contain (`content:`); needs Settings, General, Search inside files. */
+  content: string[];
   /** One per recognised filter; removing it means removing the token at `index`. */
   chips: Chip[];
   /** Filters with a key we know but a value that makes no sense. */
@@ -178,7 +180,7 @@ const DIRECTORY = 0x10;
 const KEYS: Record<string, string> = {
   kind: 'kind', type: 'kind', ext: 'ext', size: 'size',
   modified: 'modified', dm: 'modified', created: 'created', dc: 'created',
-  in: 'in', path: 'in', is: 'is',
+  in: 'in', path: 'in', is: 'is', content: 'content', contains: 'content',
 };
 
 const unquote = (s: string) => s.replace(/"/g, '');
@@ -188,7 +190,7 @@ const unquote = (s: string) => s.replace(/"/g, '');
  * `now` is a parameter so tests can fix the clock.
  */
 export function parseTokens(input: string, ignoreLast = false, now = Date.now()): Parsed {
-  const out: Parsed = { text: '', kinds: [], exts: [], attrAll: 0, attrAny: 0, attrNone: 0, chips: [], bad: [] };
+  const out: Parsed = { text: '', kinds: [], exts: [], attrAll: 0, attrAny: 0, attrNone: 0, content: [], chips: [], bad: [] };
   const words: string[] = [];
   const raws = splitTokens(input);
   const intersect = (cur: number | undefined, v: number | undefined, pick: (a: number, b: number) => number) =>
@@ -239,6 +241,10 @@ export function parseTokens(input: string, ignoreLast = false, now = Date.now())
           out.createdBeforeMs = intersect(out.createdBeforeMs, r.before, Math.min);
         }
         return chip(`${key === 'modified' ? 'Modified' : 'Created'}: ${val}`);
+      }
+      case 'content': {
+        out.content.push(val);
+        return chip(`Inside the file: ${val}`);
       }
       case 'in': {
         const p = unquote(m[3]).replace(/\//g, '\\').replace(/^\\+|\\+$/g, '').trim();
@@ -302,6 +308,7 @@ const KEY_HINTS: [string, string][] = [
   ['in:', 'inside a folder with this name'],
   ['is:', 'hidden, readonly, cloud, folder ...'],
   ['regex:', 'regular expression on the name'],
+  ['content:', 'text inside the file (turn it on in Settings)'],
 ];
 
 const VALUES: Record<string, [string, string][]> = {

@@ -216,6 +216,10 @@ pub fn quick_search(
         ..filters
     };
     let seq = state.quick.seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let filters = Filters {
+        content: Vec::new(), // searching inside files runs in the main window
+        ..filters
+    };
     let mut s = Session::new(gen, &query, &filters, SortKey::Relevance, false, ROWS);
     let rows = s.rows(0, ROWS);
     let (known, complete) = s.known();

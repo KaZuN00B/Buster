@@ -51,6 +51,13 @@ export function QuickScreen() {
     const id = ++req.current;
     if (!p.text.trim() && p.chips.length === 0) {
       setReply(null);
+      setNote('');
+      return;
+    }
+    if (p.content.length) {
+      // reading files takes seconds: the main window shows it as it goes
+      setReply(null);
+      setNote('Searching inside files runs in the main window. Press Alt+Enter.');
       return;
     }
     try {
