@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-10-01
+
+The "make it yours, find and clean, every drive" release.
+
+### Documentation
+- User guide, architecture overview, measured results, testing guide and release checklist; README, security policy and contributing guide brought up to date.
+
 ### Changed
 - The row of file-type buttons is now a single Type dropdown with tick boxes (built-in and your own types) plus removable tags for active filters. The toolbar wraps on narrow windows instead of scrolling sideways or overlapping.
 
@@ -54,6 +61,7 @@ First public preview.
 - The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
 - Drives other than fixed NTFS are walked, not read from a file table, so very large ones index more slowly.
 
-[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/KaZuN00B/Buster/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/KaZuN00B/Buster/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/KaZuN00B/Buster/releases/tag/v0.1.0

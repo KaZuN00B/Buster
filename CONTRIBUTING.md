@@ -7,7 +7,8 @@ Thanks for your interest. Buster is a small project; clear bug reports, focused 
 - Be kind. This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 - For anything larger than a bug fix, open an issue first so we can agree on the approach. The design decisions live in [docs/ADR-0001-architecture.md](docs/ADR-0001-architecture.md); please read the relevant section before proposing changes to the index, privilege model or IPC.
 - Performance claims need numbers. If you say a change is faster, include what you measured, on what hardware, and how.
-- Never commit file listings, screenshots or logs containing personal data.
+- Never commit file listings, screenshots or logs containing personal data. Use generated sample files or the mock backend for screenshots.
+- Anything that deletes, moves or changes user files needs extra care: keep the safety rules in `trash_duplicates` intact, test on scratch folders only, and describe the failure modes in the pull request.
 
 ## Development setup
 
@@ -26,7 +27,7 @@ Run the desktop app in development:
 .\ui\node_modules\.bin\tauri dev     # needs an elevated terminal to index
 ```
 
-Work on the UI alone with a fake backend: `cd ui && npm run dev`, then open `http://localhost:3000/?mock`.
+Work on the UI alone with a fake backend: `cd ui && npm run dev`, then open `http://localhost:3000/?mock`. Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the crates fit together and [docs/TESTING.md](docs/TESTING.md) for live checks, safe ways to test drives and duplicates, and the release checklist.
 
 Low on memory? Use `set CARGO_BUILD_JOBS=2`; building the `windows` crate can exhaust small page files.
 
@@ -38,7 +39,7 @@ cargo test --workspace --release
 cd ui; npm run typecheck; npm run build
 ```
 
-CI runs the same checks on Windows. Changes to `buster-ntfs` should also be run against a real volume (elevated):
+CI runs the same checks on Windows. Changes to `buster-ntfs` should also be run against a real volume (elevated), and changes to `buster-walk` or drive handling against a virtual disk (see [docs/TESTING.md](docs/TESTING.md)):
 
 ```powershell
 cargo run --release -p buster-ntfs --example verify -- C

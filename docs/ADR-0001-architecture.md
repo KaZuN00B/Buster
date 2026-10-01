@@ -1,5 +1,7 @@
 # Buster — ADR-0001: Architecture Decisions and Feasibility Checkpoint (Phase 0)
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for how the code works today; this record keeps the original reasoning.
+
 Status: **ACCEPTED** (2026-10-01). Section 0.11 records the maintainer's decisions and supersedes conflicting text above. macOS material is kept for history only: the project is Windows-only.
 Date: 2026-10-01. Later phases cite decisions as "ADR §x.y".
 All numbers marked **[target]** are design targets, not measurements. Phase 1-4 must replace each with a measured value.

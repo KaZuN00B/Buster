@@ -16,7 +16,9 @@
 
 ![Buster showing a thumbnail grid of search results](docs/screenshots/grid.png)
 
-> **Status: early preview (v0.1.0).** It works and is fast, but it is young software. See [what is and is not done](#status-and-roadmap) before relying on it.
+> **Status: preview (v0.2.0).** Buster works, is fast and is used daily, but it is young software and the builds are unsigned. See [what is and is not done](#status-and-roadmap) before relying on it.
+>
+> **Docs:** [User guide](docs/USER-GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Measured results](docs/RESULTS.md) · [Testing](docs/TESTING.md) · [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md)
 
 ## Features
 
@@ -63,7 +65,7 @@ The screenshots use generated sample files and demo data, not real user data.
 | Type in the search box | Results update on every keystroke |
 | `report pdf` | Files whose names contain both `report` and `pdf` |
 | `users\ .png` | PNG files whose path contains `users\` |
-| Click a filter chip | Restrict to a file type (chips combine) |
+| Open the **Type** dropdown | Tick file types (built-in or your own); selected ones show as tags you can remove |
 | Ctrl + scroll over results | Scale thumbnails, or switch to the details list |
 | Enter / double-click | Open the file |
 | Ctrl + Enter | Show the file in Explorer |
@@ -90,7 +92,7 @@ flowchart LR
 - **Index.** A struct-of-arrays snapshot: file names live in one contiguous arena (original and case-folded), records are columns, parents are indexes, and full paths are rebuilt only for visible rows. About 104 bytes per file.
 - **Search.** Substring queries use SIMD (`memchr`) over the folded arena, split across threads; prefix queries binary-search a sorted permutation.
 - **Updates.** An immutable base plus a small overlay is published with a lock-free pointer swap (`arc_swap`), so searches never wait for writers. The overlay is merged into a fresh base when it grows.
-- **Design record.** The reasoning and trade-offs are written up in [docs/ADR-0001-architecture.md](docs/ADR-0001-architecture.md); measurements are in [docs/PHASE1-RESULTS.md](docs/PHASE1-RESULTS.md).
+- **More detail.** How the crates fit together is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the original reasoning and rejected alternatives are in [docs/ADR-0001-architecture.md](docs/ADR-0001-architecture.md).
 
 ### Measured on the development machine
 
@@ -103,10 +105,15 @@ Windows 11, 12 logical CPUs, 24 GB RAM, C: with 1.34 million MFT records, releas
 | Filename query, first page of 100 | 1 to 3 ms |
 | Path-only query such as `busterdemo\` (no name word to scan for) | about 170 ms to count every match; a first page that also has a name word is about 25 ms |
 | Worst-case substring scan, synthetic 5M / 10M files | 5.8 ms / 11.5 ms (p95) |
-| File change visible in results | about 30 ms |
+| Start screen (everything, name order), first page | 0.3 to 4 ms |
+| Exact top 100 by size over the whole index | about 80 ms |
+| Duplicate scan of the whole index | about 0.34 s (20,580 groups) |
+| Folder-walk speed (non-NTFS drives) | about 120,000 items per second warm, 8 threads |
+| File change visible in results | about 30 ms (NTFS), about 0.5 s (walked drives) |
+| Drive plugged in / removed | indexed or dropped in about 3 to 4 s |
 | MFT parser vs. a directory walk (scratch volume, 4,906 items incl. hard links) | 0 missing |
 
-These are single-machine numbers, not a benchmark suite. Your results will vary with hardware.
+These are single-machine numbers, not a benchmark suite; your results will vary with hardware. Methods and more results are in [docs/RESULTS.md](docs/RESULTS.md).
 
 ## Build from source
 
@@ -143,16 +150,22 @@ Tips:
 | `crates/buster-thumb` | Shell thumbnails as PNG (Windows) |
 | `src-tauri` | Tauri v2 desktop app, IPC commands, `bthumb://` thumbnail protocol |
 | `ui` | Next.js (static export) interface |
-| `docs` | Architecture decision record, results, roadmap |
+| `docs` | User guide, architecture, measured results, testing, roadmap, original decision record |
 | `brand` | Logo files |
 
 ## Status and roadmap
 
-Working today: MFT scan, live USN updates, journal-reset recovery, search, thumbnails, filters, scaling, preview pane, installer.
+**Working today:** fast indexing of every drive (file table for NTFS, folder walk plus live watching for everything else, hot-plug), live updates, journal-reset recovery, search with type, size and date filters, thumbnails and Explorer-style scaling, the file-type catalog and your own types, the duplicate finder with safe cleanup, a native menu bar, themes and a JSON settings file, a Windows installer and a portable build.
 
-Not done yet (see [docs/ROADMAP.md](docs/ROADMAP.md)): a background service so the UI does not need elevation, a saved index for instant startup, name-ordered default results, content search, OCR, natural-language queries, and remote sources (S3, Tailscale). Drives other than fixed NTFS are walked rather than read from a file table, so very large ones index more slowly.
+**Not done yet** (see [docs/ROADMAP.md](docs/ROADMAP.md)): a background service so the UI does not need elevation, a saved index for instant startup, content search inside documents, OCR, natural-language queries, remote sources (S3, Tailscale), code signing.
 
-Known limitations: the installer and binaries are unsigned; default result order is index order (click a column header or use the sort menu); path-only searches are slower than name searches (the per-directory path cache is planned); Office files show content previews only when Office's thumbnail handler is installed.
+**Known limitations:**
+- The installer and binaries are unsigned, so Windows SmartScreen warns.
+- The index is rebuilt on every start (about 4 to 6 s for 1.4M files).
+- Drives other than fixed NTFS are walked rather than read from a file table, so very large ones index more slowly.
+- Path-only searches are slower than name searches (about 170 ms at 1.4M files).
+- The duplicate list shows the 2,000 largest groups.
+- Office files show content previews only when Office's thumbnail handler is installed.
 
 ## Settings
 
@@ -170,7 +183,10 @@ Open **Tools > Settings** (Ctrl + ,). Options are saved immediately to `%APPDATA
 
 ## Security and privacy
 
-Buster needs administrator rights to open the raw volume. It shows the names of all indexed files to whoever is using the app, including files that user cannot read (as other MFT-based search tools do). It does not read file contents, open network connections or collect data. Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+- **Local only.** Buster has no telemetry and makes no network requests of its own. It only reads network drives that you turn on in Settings.
+- **Administrator rights.** Reading the file table needs them. Buster shows the names of all indexed files to whoever uses the app, including files that user cannot read, as other file-table search tools do.
+- **Files.** Searching never reads file contents. Windows reads files to make thumbnails, and "Verify contents" in the duplicate finder reads the files you ask it to compare. The duplicate finder only moves files to the Recycle Bin, always keeps one copy and asks before it does anything.
+- Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## Contributing
 

@@ -6,9 +6,9 @@ Ordered by expected value. Nothing here is a promise; see open issues for progre
 1. **Make it yours** (done): menu bar, settings file, themes, custom file types, file-type catalog.
 2. **Find and clean** (done; the duplicate list shows the 2000 largest groups, paging is planned): duplicate finder (newest kept, Recycle Bin only), size and date filters, largest files.
 3. **Every drive** (done): USB, exFAT, FAT32 and network drives, drives that come and go.
-4. **Docs and release**: user guide, screenshots, v0.2.0.
+4. **Docs and release** (done): user guide, architecture, results, testing guide, v0.2.0.
 
-## Next
+## Next (after v0.2.0)
 1. **Background service and saved index.** Run the indexer as a Windows service (one UAC prompt at install, none per launch) and persist the index so startup is instant instead of a 4 to 6 s rescan. See ADR section 0.1 (D1).
 2. **Name-ordered default results.** Rank name-prefix matches first and use the sorted-name permutation for cheap ordered output.
 3. **Faster path queries.** Path-only queries currently rebuild the path of every directory per query (about 170 ms at 1.4M files). Cache directory paths per index snapshot to bring this to single-digit milliseconds.

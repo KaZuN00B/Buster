@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/buster-core", "crates/buster-ntfs", "crates/buster-engine", "crates/buster-thumb", "crates/buster-walk", "src-tauri"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 authors = ["KaZuN00B"]
