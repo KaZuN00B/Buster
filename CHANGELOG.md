@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Text preview.** With the preview pane on, a text or code file shows its first 64 KB as text (UTF-8, or UTF-16 with a byte-order mark; files that look binary keep their icon). After a content search the searched words are marked and the first match is scrolled into view. Moving through the list quickly reads only the file where you stop.
 
 ### Changed
+- A content hit now carries the line number of the first match and how often the text occurs in the file (shown when you hover the line). Custom actions get a `{line}` placeholder, so an action such as `code -g {path}:{line}` opens a hit at its line.
 - The UI browser tests (rename and delete, actions, drag-out, preview, content highlight, operators, pinned files, hints and Settings size) live in `ui/browser` and run in CI on every push (`npm run test:browser`).
 
 ### Fixed

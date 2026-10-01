@@ -116,7 +116,7 @@ export function ListView(
                       <KindIcon kind={r.kind} size={p.smallIcons} />
                       <span title={r.name}>{r.name}</span>
                       {r.snippet && (
-                        <span className="snip" title={r.snippet}>
+                        <span className="snip" title={`${r.snippetLine ? `Line ${r.snippetLine}` : ''}${r.matchCount && r.matchCount > 1 ? ` · ${r.matchCount} matches in the file` : ''}${r.snippetLine ? '\n' : ''}${r.snippet}`}>
                           {highlight(r.snippet, p.hits ?? []).map((h, k) => (h.hit ? <mark key={k}>{h.t}</mark> : h.t))}
                         </span>
                       )}

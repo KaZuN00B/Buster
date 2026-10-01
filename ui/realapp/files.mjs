@@ -16,6 +16,7 @@ fs.mkdirSync(`${K}/qa_r_folder`);
 fs.writeFileSync(`${K}/qa_r_folder/inside.txt`, 'in');
 for (let i = 0; i < 12; i++) fs.writeFileSync(`${K}/qa_r_many_${i}.txt`, 'm');
 
+fs.writeFileSync(`${K}/qa_r_content.txt`, 'alpha\nbeta\ngamma NEEDLE one\nNeedle two\nend\n');
 fs.writeFileSync(`${K}/qa_r_prev.txt`, 'first line\nsecond line with needle\n');
 fs.writeFileSync(`${K}/qa_r_prev.bin`, Buffer.concat([Buffer.from('MZ'), Buffer.from([0, 0, 0]), Buffer.from('text after nul')]));
 fs.writeFileSync(`${K}/qa_r_prev_big.log`, 'x'.repeat(200000));
@@ -112,6 +113,28 @@ r = await inv(page, 'run_action', { seq: seqMany, positions: many, id: 'act1' })
 check('more than ten files are refused', /at most 10/.test(r.err ?? ''), `${many.length} rows: ${JSON.stringify(r)}`);
 r = await inv(page, 'run_action', { seq: 999999, positions: [0], id: 'act1' });
 check('a stale search id is refused', /stale/.test(r.err ?? ''), JSON.stringify(r));
+
+// search inside files: the line of the first match, the match count, and {line} in an action
+const act2 = { id: 'act2', name: 'Write line', program: 'powershell.exe', args: `-NoProfile -Command "Set-Content -LiteralPath '{dir}\\line.txt' -Value '{line}'"` };
+await setGeneral(page, { contentSearch: true }, { actions: [act, act2] });
+const bs = String.fromCharCode(92);
+const cs = await search(page, 'qa_r_content ' + bs + 'keep', { content: ['needle'] });
+let hit = null;
+for (let i = 0; i < 60 && !hit; i++) {
+  await sleep(250);
+  hit = (await inv(page, 'search_page', { seq: cs.seq, offset: 0, limit: 10 })).ok?.find((x) => x.name === 'qa_r_content.txt');
+}
+check('a content hit carries the line number and the match count', hit?.snippetLine === 3 && hit?.matchCount === 2 && /needle/i.test(hit?.snippet ?? ''), JSON.stringify(hit));
+r = await inv(page, 'run_action', { seq: cs.seq, positions: [0], id: 'act2' });
+let ln = '';
+for (let i = 0; i < 40 && !ln; i++) {
+  await sleep(250);
+  try { ln = fs.readFileSync(`${K}/line.txt`, 'utf8').trim(); } catch { /* not yet */ }
+}
+check('{line} in an action is the line of the match', r.ok === 1 && ln === '3', JSON.stringify([r, ln]));
+r = await inv(page, 'run_action', { seq: (await search(page, 'qa_r_content')).seq, positions: [0], id: 'act2' });
+await sleep(1500);
+check('and 1 for a search that is not inside files', r.ok === 1 && fs.readFileSync(`${K}/line.txt`, 'utf8').trim() === '1', JSON.stringify(r));
 
 await browser.disconnect();
 killAll();

@@ -256,6 +256,18 @@ fn facets(
 
 /// Paths of the chosen rows of the current search, taken from the backend session (never from the page).
 fn paths_of(state: &AppState, seq: u64, positions: &[u32]) -> Result<Vec<String>, String> {
+    Ok(items_of(state, seq, positions)?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// Like `paths_of`, with the line where a search inside files found its text (None for other searches).
+fn items_of(
+    state: &AppState,
+    seq: u64,
+    positions: &[u32],
+) -> Result<Vec<(String, Option<u32>)>, String> {
     if positions.is_empty() || positions.len() > 5000 {
         return Err("choose between 1 and 5000 items".into());
     }
@@ -269,7 +281,10 @@ fn paths_of(state: &AppState, seq: u64, positions: &[u32]) -> Result<Vec<String>
     let _ = s;
     Ok(pos
         .iter()
-        .filter_map(|&p| sess.path_at(p as usize))
+        .filter_map(|&p| {
+            let path = sess.path_at(p as usize)?;
+            Some((path, sess.line_at(p as usize)))
+        })
         .collect())
 }
 

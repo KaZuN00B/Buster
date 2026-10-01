@@ -45,11 +45,22 @@ pub struct Progress {
     pub finished: bool,
 }
 
+/// Where the first search text was found in a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    /// Line number, counting from 1.
+    pub line: u32,
+    /// How many times the first text occurs in the file.
+    pub count: u32,
+    /// That line, trimmed and shortened.
+    pub text: String,
+}
+
 pub struct ContentJob {
     total: usize,
     searched: AtomicUsize,
     /// Global id and the line where the first text was found.
-    matches: Mutex<Vec<(u32, String)>>,
+    matches: Mutex<Vec<(u32, Hit)>>,
     finished: AtomicBool,
     cancelled: AtomicBool,
 }
@@ -89,8 +100,8 @@ impl ContentJob {
                             if me.cancelled.load(Ordering::Relaxed) {
                                 return;
                             }
-                            if let Some(line) = file_has_all(&gen.path(g), &terms) {
-                                me.matches.lock().unwrap().push((g, line));
+                            if let Some(hit) = file_has_all(&gen.path(g), &terms) {
+                                me.matches.lock().unwrap().push((g, hit));
                             }
                             me.searched.fetch_add(1, Ordering::Relaxed);
                         }
@@ -120,7 +131,7 @@ impl ContentJob {
 
     /// The matches from position `from` on, in the order they were found, and whether the search had finished before
     /// they were read (so there is nothing more to come).
-    pub fn matches_from(&self, from: usize) -> (Vec<(u32, String)>, bool) {
+    pub fn matches_from(&self, from: usize) -> (Vec<(u32, Hit)>, bool) {
         let finished = self.finished.load(Ordering::Acquire);
         let m = self.matches.lock().unwrap();
         (m.get(from..).unwrap_or(&[]).to_vec(), finished)
@@ -197,14 +208,14 @@ fn is_text(k: u8, name: &str) -> bool {
 }
 
 /// The line holding the first term, if the file at `path` contains every term. Unreadable and binary files do not.
-fn file_has_all(path: &str, terms: &[Term]) -> Option<String> {
+fn file_has_all(path: &str, terms: &[Term]) -> Option<Hit> {
     let f = std::fs::File::open(path).ok()?;
     let mut data = Vec::new();
     f.take(MAX_BYTES).read_to_end(&mut data).ok()?;
     find_all(&data, terms)
 }
 
-fn find_all(data: &[u8], terms: &[Term]) -> Option<String> {
+fn find_all(data: &[u8], terms: &[Term]) -> Option<Hit> {
     // `orig` is the text as written, `text` its lower-case copy; both have the same lines
     let (orig, text): (Cow<[u8]>, Vec<u8>) = match data {
         [0xFF, 0xFE, rest @ ..] => decode16(rest, u16::from_le_bytes),
@@ -232,7 +243,11 @@ fn find_all(data: &[u8], terms: &[Term]) -> Option<String> {
     }
     let line_no = memchr::memchr_iter(10, &text[..first]).count(); // 10 = line feed
     let line = orig.split(|&b| b == 10).nth(line_no).unwrap_or_default();
-    Some(snippet(&String::from_utf8_lossy(line), &terms[0]))
+    Some(Hit {
+        line: line_no as u32 + 1,
+        count: memchr::memmem::find_iter(&text, &terms[0].bytes).count() as u32,
+        text: snippet(&String::from_utf8_lossy(line), &terms[0]),
+    })
 }
 
 const SNIPPET_CHARS: usize = 200;
@@ -328,7 +343,7 @@ mod tests {
     #[test]
     fn the_snippet_is_the_line_with_the_first_text() {
         let t = terms(&["needle", "alpha"]);
-        let found = |d: &str| find_all(d.as_bytes(), &t);
+        let found = |d: &str| find_all(d.as_bytes(), &t).map(|h| h.text);
         assert_eq!(
             found("alpha first\r\n  The NEEDLE is here \r\nend").as_deref(),
             Some("The NEEDLE is here"),
@@ -336,19 +351,33 @@ mod tests {
         );
         assert_eq!(found("only alpha"), None);
         assert_eq!(
-            find_all("Crème\nÉCOLE Brûlée".as_bytes(), &terms(&["école"])).as_deref(),
+            find_all("Crème\nÉCOLE Brûlée".as_bytes(), &terms(&["école"]))
+                .map(|h| h.text)
+                .as_deref(),
             Some("ÉCOLE Brûlée")
         );
         let long = format!("{} needle {} alpha", "x".repeat(500), "y".repeat(500));
         let s = found(&long).unwrap();
         assert!(s.contains("needle") && s.starts_with('…') && s.ends_with('…'));
         assert!(s.chars().count() <= SNIPPET_CHARS + 2, "{}", s.len());
+        let hit = find_all(
+            b"one\ntwo needle\r\nthree\nNeedle again, needle",
+            &terms(&["needle", "one"]),
+        )
+        .unwrap();
+        assert_eq!(
+            (hit.line, hit.count),
+            (2, 3),
+            "the line of the first text and how often it occurs: {hit:?}"
+        );
         let mut u16le = vec![0xFF, 0xFE];
         for u in "x\nHello World".encode_utf16() {
             u16le.extend(u.to_le_bytes());
         }
         assert_eq!(
-            find_all(&u16le, &terms(&["world"])).as_deref(),
+            find_all(&u16le, &terms(&["world"]))
+                .map(|h| h.text)
+                .as_deref(),
             Some("Hello World")
         );
     }
@@ -535,7 +564,7 @@ mod tests {
         let mut names: Vec<String> = m.iter().map(|(g, _)| gen.name(*g).to_string()).collect();
         assert!(
             m.iter()
-                .all(|(_, line)| line.to_lowercase().contains("needle")),
+                .all(|(_, hit)| hit.text.to_lowercase().contains("needle") && hit.line == 1),
             "{m:?}"
         );
         names.sort();

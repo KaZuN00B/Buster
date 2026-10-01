@@ -150,7 +150,7 @@ export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearanc
             <div>
               <div className="slabel">Your actions</div>
               <div className="shint">
-                A program Buster starts for the files you choose, from the right-click menu. In the arguments, {'{path}'} is the full path, {'{name}'} the file name and {'{dir}'} its folder; put quotes around words that belong together.
+                A program Buster starts for the files you choose, from the right-click menu. In the arguments, {'{path}'} is the full path, {'{name}'} the file name, {'{dir}'} its folder and {'{line}'} the line a search inside files found its text on (1 otherwise); put quotes around words that belong together.
                 It runs once per file, for up to 10 files at a time.
               </div>
             </div>
@@ -160,7 +160,7 @@ export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearanc
               </button>
             </div>
           </div>
-          {s.actions.length === 0 && <p className="shint">No actions yet. Example: name “Edit in VS Code”, program code, arguments {'{path}'}.</p>}
+          {s.actions.length === 0 && <p className="shint">No actions yet. Example: name “Edit in VS Code”, program code, arguments -g {'{path}'}:{'{line}'}.</p>}
           {s.actions.map((a) => (
             <div key={a.id} className="trow">
               <input className="tin" value={a.name} maxLength={40} onChange={(e) => setAction(a.id, { name: e.target.value })} aria-label="Action name" />

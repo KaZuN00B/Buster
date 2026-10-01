@@ -11,7 +11,7 @@ pub use buster_core::Facets;
 use buster_core::{Builder, Change, ExtStat, Generation, Index, Query, ScopeRules, ScopeState};
 use buster_ntfs::{JournalState, NtfsError, Source, WatchEnd};
 use buster_walk::{DriveInfo, DriveKind};
-pub use content::{read_preview, ContentJob, Progress, NOT_LOCAL, PREVIEW_BYTES};
+pub use content::{read_preview, ContentJob, Hit, Progress, NOT_LOCAL, PREVIEW_BYTES};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -1123,6 +1123,11 @@ pub struct Row {
     /// Search inside files: the line where the text was found.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    /// Search inside files: the line number of that line, and how often the first text occurs in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_count: Option<u32>,
 }
 
 const SORT_CAP: usize = 1_000_000;
@@ -1220,7 +1225,7 @@ pub struct Session {
     /// Content mode: the background search that feeds `ids`.
     job: Option<Arc<ContentJob>>,
     /// Content mode: the matching line of each id, in the same order.
-    snippets: Vec<String>,
+    snippets: Vec<Hit>,
 }
 
 impl Drop for Session {
@@ -1448,7 +1453,9 @@ impl Session {
                 modified: filetime_to_unix_ms(g.mtime(i)),
                 is_dir: g.is_dir(i),
                 kind: g.kind(i),
-                snippet: self.snippets.get(pos).cloned(),
+                snippet: self.snippets.get(pos).map(|h| h.text.clone()),
+                snippet_line: self.snippets.get(pos).map(|h| h.line),
+                match_count: self.snippets.get(pos).map(|h| h.count),
             })
             .collect()
     }
@@ -1468,6 +1475,12 @@ impl Session {
         let more = rows.len() > limit;
         rows.truncate(limit);
         (rows, more)
+    }
+
+    /// Content search: the line where the first text was found in the row at `pos`.
+    pub fn line_at(&mut self, pos: usize) -> Option<u32> {
+        self.sync();
+        self.snippets.get(pos).map(|h| h.line)
     }
 
     /// Full path of the row at `pos`, if it exists in this session.

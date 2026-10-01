@@ -15,4 +15,6 @@ await page.type(sel, 'report content:NEEDLE ');
 await sleep(900);
 const marks = await page.$$eval('.row .snip mark', (m) => m.map((x) => x.textContent));
 check('the searched text is marked in each hit, as written in the line', marks.length > 0 && marks.every((m) => m.toLowerCase() === 'needle'), JSON.stringify(marks.slice(0, 3)));
+const title = await page.$eval('.row .snip', (e) => e.title);
+check('hovering a hit gives its line number, the match count when there are several, and the line', /^Line \d+/.test(title) && title.includes('\n') && title.includes('needle'), JSON.stringify(title));
 await finish();

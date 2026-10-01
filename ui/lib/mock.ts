@@ -23,7 +23,7 @@ const rowAt = (i: number): Row => {
 };
 
 let current: number[] = [];
-const snip = (i: number): Row => ({ ...rowAt(i), snippet: `...the needle is on line ${(i % 90) + 1} of this file...` });
+const snip = (i: number): Row => ({ ...rowAt(i), snippet: `...the needle is on line ${(i % 90) + 1} of this file...`, snippetLine: (i % 90) + 1, matchCount: (i % 4) + 1 });
 const MOCK_VOLUMES: VolumeInfo[] = [
   { letter: 'C:', label: 'Windows', fs: 'NTFS', kind: 'fixed', method: 'mft', state: 'ready', files: 187_000, message: '' },
   { letter: 'D:', label: 'Data', fs: 'exFAT', kind: 'fixed', method: 'walk', state: 'ready', files: 10_500, message: '' },
