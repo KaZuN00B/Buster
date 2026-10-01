@@ -11,7 +11,7 @@ Ordered by expected value. Nothing here is a promise; see open issues for progre
 6. **Find faster** (done): quick search bar, typed filters with chips and completions, quotes, Best match sort, "nothing matches" suggestions and a coverage line, the Narrow bar (folders, types, years), saved and recent searches. Next: multi-select with copy and drag out, the Explorer context menu, recent files opened from Buster, an index weight map, a "is this path indexed?" check, an activity log, pause and resume, export of results, boolean and regex search.
 
 ## Next (after v0.3.0)
-1. **Background service** (first part done after 0.5.0: the window runs without administrator rights and reads the file table through an optional service). Still to do: let the service keep the index live while no window is open. The saved index and the sign-in task are done; see ADR section 0.1 (D1) for the service design.
+1. **Background service** (first part done in 0.6.0: the window runs without administrator rights and reads the file table through an optional service). Still to do: let the service keep the index live while no window is open. The saved index and the sign-in task are done; see ADR section 0.1 (D1) for the service design.
    - Incremental saving of the saved index (today it is rewritten in full, about 0.8 s).
    - Journal-less resume for walked drives (today they are walked again on every start).
 2. **Name-ordered default results.** Rank name-prefix matches first and use the sorted-name permutation for cheap ordered output.
