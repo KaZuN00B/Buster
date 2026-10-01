@@ -11,11 +11,31 @@ use buster_core::{Builder, Change, ExtStat, Generation, Index, Query, ScopeRules
 use buster_ntfs::{JournalState, NtfsError, Volume, WatchEnd};
 use buster_walk::{DriveInfo, DriveKind};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// One line of the activity log.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    /// Unix milliseconds.
+    pub at_ms: i64,
+    pub text: String,
+}
+
+const LOG_CAP: usize = 200;
+
+/// The answer to "why is this file not found?".
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Explain {
+    /// indexed | skipped | missing | pending | unknown | invalid
+    pub state: String,
+    pub message: String,
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -167,6 +187,9 @@ pub struct Engine {
     dirty: AtomicBool,
     force_save: AtomicBool,
     saving: Mutex<()>,
+    log: Mutex<VecDeque<LogEntry>>,
+    /// The user paused live updates: changes wait where they are until resumed.
+    paused: AtomicBool,
 }
 
 impl Engine {
@@ -204,6 +227,8 @@ impl Engine {
             dirty: AtomicBool::new(false),
             force_save: AtomicBool::new(false),
             saving: Mutex::new(()),
+            log: Mutex::new(VecDeque::new()),
+            paused: AtomicBool::new(false),
         });
         let e2 = e.clone();
         std::thread::Builder::new()
@@ -215,10 +240,145 @@ impl Engine {
 
     /// First-run setup finished: use these choices and start indexing.
     pub fn begin(&self, drives: DriveConfig, rules: ScopeRules) {
+        self.note("Setup finished; indexing started");
         self.set_drive_config(drives);
         *self.scope.lock().unwrap() = ScopeState::new(&rules);
         *self.rules.lock().unwrap() = rules;
         self.waiting.store(false, Ordering::Relaxed);
+    }
+
+    /// The latest events, oldest first: scans, saves, drives, rule changes.
+    pub fn activity(&self) -> Vec<LogEntry> {
+        self.log.lock().unwrap().iter().cloned().collect()
+    }
+
+    fn note(&self, text: impl Into<String>) {
+        let at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let mut log = self.log.lock().unwrap();
+        if log.len() == LOG_CAP {
+            log.pop_front();
+        }
+        log.push_back(LogEntry {
+            at_ms,
+            text: text.into(),
+        });
+    }
+
+    /// Pause or resume live updates (a game, a build, a battery). Nothing is lost: the drive journals and folder
+    /// watchers keep the changes, and they are read in when updates resume.
+    pub fn set_paused(&self, paused: bool) {
+        if self.paused.swap(paused, Ordering::Relaxed) != paused {
+            self.note(if paused {
+                "Live updates paused"
+            } else {
+                "Live updates resumed"
+            });
+        }
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Blocks a watcher callback while paused; gives up when the engine stops, `also_stop` is set or a rescan is asked.
+    fn hold(&self, also_stop: &AtomicBool) {
+        while self.paused.load(Ordering::Relaxed)
+            && !self.stop.load(Ordering::Relaxed)
+            && !also_stop.load(Ordering::Relaxed)
+            && !self.rescan.load(Ordering::Relaxed)
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Why `path` can or cannot be found, in plain words.
+    pub fn explain(&self, path: &str) -> Explain {
+        let say = |state: &str, message: String| Explain {
+            state: state.into(),
+            message,
+        };
+        let p = path.trim().trim_matches('"').replace('/', "\\");
+        let b = p.as_bytes();
+        if b.len() < 2 || !b[0].is_ascii_alphabetic() || b[1] != b':' {
+            return say(
+                "invalid",
+                "Type a full path, such as C:\\Users\\me\\notes.txt.".into(),
+            );
+        }
+        let letter = b[0].to_ascii_uppercase();
+        let name = format!("{}:", letter as char);
+        let present = self.present.lock().unwrap().clone();
+        let Some(d) = present
+            .iter()
+            .find(|d| d.letter.to_ascii_uppercase() == letter)
+        else {
+            return say("missing", format!("Drive {name} is not connected."));
+        };
+        let (cfg, rules) = (
+            self.config.lock().unwrap().clone(),
+            self.rules.lock().unwrap().clone(),
+        );
+        if plan(d, &cfg, &rules) == Plan::Off {
+            return say(
+                "skipped",
+                format!("Drive {name} is not indexed. Switch it on in Settings, Indexing."),
+            );
+        }
+        let meta = std::fs::metadata(&p);
+        let on_disk = meta.is_ok();
+        if let Some(why) = rules.why_skipped(&p, meta.map_or(false, |m| m.is_dir())) {
+            return say(
+                "skipped",
+                format!("Not indexed: {why}. Change this in Settings, Indexing."),
+            );
+        }
+        let Some(g) = self.generation() else {
+            return say(
+                "pending",
+                "Buster is still starting; the index is not ready yet.".into(),
+            );
+        };
+        let drive_state = self
+            .runtime
+            .lock()
+            .unwrap()
+            .get(&letter)
+            .map(|r| r.state.clone());
+        if g.find_path(&p).is_some() {
+            return if on_disk {
+                say("indexed", "It is in the index. If a search does not show it, a filter or the Hide hidden setting is hiding it.".into())
+            } else {
+                say("missing", "It is in the index but no longer on the disk; the removal has not been read yet.".into())
+            };
+        }
+        if !on_disk {
+            return say(
+                "missing",
+                "There is no such file or folder on the disk.".into(),
+            );
+        }
+        if matches!(drive_state.as_deref(), Some("scanning" | "pending")) {
+            return say(
+                "pending",
+                format!("Drive {name} is still being scanned; it will appear when the scan ends."),
+            );
+        }
+        if self.paused() {
+            return say(
+                "pending",
+                "Live updates are paused; a new file appears when you resume.".into(),
+            );
+        }
+        say("unknown", "It is on the disk and no rule leaves it out, but it is not in the index. Re-index (Ctrl+R) to rebuild it, and tell us if it stays missing.".into())
+    }
+
+    /// The folders that hold the most files, for the "what takes space in my index" map.
+    pub fn folder_weights(&self, top: usize) -> Vec<(String, usize)> {
+        self.generation()
+            .map(|g| g.folder_weights(top))
+            .unwrap_or_default()
     }
 
     pub fn status(&self) -> Status {
@@ -241,6 +401,7 @@ impl Engine {
         }
         *self.scope.lock().unwrap() = ScopeState::new(&rules);
         *self.rules.lock().unwrap() = rules;
+        self.note("Folder rules changed; indexing again");
         for s in self.walkers.lock().unwrap().values() {
             s.store(true, Ordering::Relaxed); // walkers remove their files and are restarted by the drive monitor
         }
@@ -249,6 +410,7 @@ impl Engine {
 
     /// Ask the engine to rebuild the NTFS part of the index now (menu: Re-index).
     pub fn rescan(&self) {
+        self.note("Re-index asked for");
         self.rescan.store(true, Ordering::Relaxed);
     }
 
@@ -488,8 +650,12 @@ impl Engine {
         let snap = index.load().to_snapshot();
         let scope = self.scope.lock().unwrap().clone();
         self.dirty.store(false, Ordering::Relaxed);
-        if cache::save(path, &header, &snap, &scope).is_err() {
-            self.dirty.store(true, Ordering::Relaxed); // try again later
+        match cache::save(path, &header, &snap, &scope) {
+            Ok(_) => self.note("Saved the index"),
+            Err(e) => {
+                self.note(format!("Could not save the index: {e}"));
+                self.dirty.store(true, Ordering::Relaxed); // try again later
+            }
         }
     }
 
@@ -638,6 +804,7 @@ impl Engine {
                     std::thread::spawn(move || {
                         let end = match (Volume::open(letter), start) {
                             (Ok(v), Some(js)) => v.watch(js, &run_stop, |changes, state| {
+                                me.hold(&run_stop);
                                 let changes = me.filter(changes);
                                 if !changes.is_empty() {
                                     index.apply(changes);
@@ -678,6 +845,7 @@ impl Engine {
                     "watcher stopped".into()
                 }
             });
+            self.note(format!("Indexing again: {reason}"));
             self.set(Status::Rebaselining { reason });
         }
     }
@@ -700,6 +868,16 @@ impl Engine {
                 self.set_runtime(l, "ready", n, "");
             }
         }
+        self.note(format!(
+            "{} {} files in {:.1} s",
+            if from_cache {
+                "Loaded the saved index:"
+            } else {
+                "Scan finished:"
+            },
+            g.len(),
+            t0.elapsed().as_secs_f64()
+        ));
         self.set(Status::Ready {
             records: g.len() as u64,
             index_mb: g.heap_bytes() as f64 / 1e6,
@@ -822,6 +1000,7 @@ impl Engine {
             {
                 self.set_runtime(letter, "scanning", 0, "");
             }
+            self.note(format!("Scanning drive {}:", letter as char));
             let (progress, done) = (AtomicU64::new(0), AtomicBool::new(false));
             let scanned = std::thread::scope(|sc| {
                 sc.spawn(|| {
@@ -853,6 +1032,7 @@ impl Engine {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
+                    self.note(format!("Could not read drive {}: {e}", letter as char));
                     self.set_runtime(
                         letter,
                         "error",
@@ -872,8 +1052,14 @@ impl Engine {
             let delta = index.replace_volume(letter, records, rules.as_ref());
             self.scope.lock().unwrap().absorb(delta);
             self.set_runtime(letter, "ready", tree.file_count() as u64 + 1, "");
+            self.note(format!(
+                "Drive {}: scanned, {} files",
+                letter as char,
+                tree.file_count() + 1
+            ));
             self.changed();
             let end = buster_walk::watch(&mut tree, &stop, |changes, count| {
+                self.hold(&stop);
                 let changes = self.filter(changes);
                 if !changes.is_empty() {
                     index.apply(changes);
@@ -890,6 +1076,7 @@ impl Engine {
                 }
             }
         }
+        self.note(format!("Drive {}: removed from the index", letter as char));
         index.replace_volume(letter, Vec::new(), None);
         self.scope.lock().unwrap().forget(letter);
         self.runtime.lock().unwrap().remove(&letter);
@@ -1161,6 +1348,11 @@ impl Session {
         (self.ids.len(), self.complete)
     }
 
+    /// Why the search text could not be used as typed, if so (a broken `regex:` term).
+    pub fn problem(&self) -> Option<String> {
+        self.q.problem().map(str::to_owned)
+    }
+
     /// Closure computing the exact total on another thread.
     pub fn count_job(&self) -> impl FnOnce() -> usize + Send + 'static {
         let (g, q) = (self.gen.clone(), self.q.clone());
@@ -1193,6 +1385,14 @@ impl Session {
         self.ids
             .get(pos)
             .map(|&i| (self.gen.path(i), self.gen.is_dir(i)))
+    }
+
+    /// The first `limit` matches as rows, and whether there are more (for exporting a whole result list).
+    pub fn all_rows(&mut self, limit: usize) -> (Vec<Row>, bool) {
+        let mut rows = self.rows(0, limit + 1);
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        (rows, more)
     }
 
     /// Full path of the row at `pos`, if it exists in this session.
@@ -1234,6 +1434,109 @@ mod tests {
             });
         }
         Index::new(b.finish()).load()
+    }
+
+    /// An engine that waits for setup forever: no scanning, but every query method works.
+    fn idle_engine() -> Arc<Engine> {
+        Engine::start(
+            EngineOptions {
+                drives: DriveConfig::default(),
+                rules: ScopeRules::default(),
+                cache_path: None,
+                app_version: "test".into(),
+                wait_for_setup: true,
+            },
+            |_| {},
+            || {},
+            |_| {},
+        )
+    }
+
+    #[test]
+    fn activity_log_keeps_the_latest_and_pause_is_noted_once() {
+        let e = idle_engine();
+        for i in 0..LOG_CAP + 5 {
+            e.note(format!("event {i}"));
+        }
+        let log = e.activity();
+        assert_eq!(log.len(), LOG_CAP);
+        assert_eq!(log[0].text, "event 5");
+        assert_eq!(log.last().unwrap().text, format!("event {}", LOG_CAP + 4));
+        assert!(log.last().unwrap().at_ms > 1_000_000_000_000);
+        e.set_paused(true);
+        e.set_paused(true);
+        assert!(e.paused());
+        let paused = e
+            .activity()
+            .iter()
+            .filter(|l| l.text == "Live updates paused")
+            .count();
+        assert_eq!(paused, 1);
+        e.set_paused(false);
+        assert!(!e.paused());
+        // hold returns at once when not paused, and gives up when told to stop while paused
+        e.hold(&AtomicBool::new(false));
+        e.set_paused(true);
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            s2.store(true, Ordering::Relaxed);
+        });
+        let t0 = Instant::now();
+        e.hold(&stop);
+        assert!(t0.elapsed() >= Duration::from_millis(250));
+        t.join().unwrap();
+        e.stop();
+    }
+
+    #[test]
+    fn explain_names_the_reason() {
+        let e = idle_engine();
+        assert_eq!(e.explain("notes.txt").state, "invalid");
+        assert_eq!(e.explain("Q:\\a.txt").state, "missing");
+        let drive = |kind, fs: &str| DriveInfo {
+            letter: b'C',
+            kind,
+            fs: fs.into(),
+            label: String::new(),
+            serial: 1,
+        };
+        *e.present.lock().unwrap() = vec![drive(DriveKind::Fixed, "NTFS")];
+        let mut b = Builder::default();
+        let rec = |b: &mut Builder, id: u64, parent: u64, name: &str, attrs: u32| {
+            b.push(&FileRecord {
+                volume: b'C',
+                file_id: id,
+                parent_id: parent,
+                name,
+                size: 1,
+                mtime: 0,
+                ctime: 0,
+                attrs,
+            })
+        };
+        rec(&mut b, 5, 5, ".", 0x10);
+        rec(&mut b, 6, 5, "Windows", 0x10);
+        rec(&mut b, 7, 6, "kept.txt", 0);
+        e.index.set(Arc::new(Index::new(b.finish()))).ok();
+        // not on this PC's disk, so "missing" first; the rule check comes before the disk check for a skipped folder
+        e.set_rules(ScopeRules {
+            skip_root_names: vec!["Windows".into()],
+            ..Default::default()
+        });
+        let x = e.explain("C:\\Windows\\kept.txt");
+        assert_eq!(x.state, "skipped", "{x:?}");
+        assert!(x.message.contains("Windows"));
+        e.set_rules(ScopeRules::default());
+        let x = e.explain("c:/Windows/kept.txt");
+        assert_ne!(x.state, "skipped");
+        *e.config.lock().unwrap() = DriveConfig {
+            excluded: vec![b'C'],
+            ..Default::default()
+        };
+        assert!(e.explain("C:\\a.txt").message.contains("not indexed"));
+        e.stop();
     }
 
     #[test]

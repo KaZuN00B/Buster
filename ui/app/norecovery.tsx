@@ -5,12 +5,12 @@ import { formatInt } from '../lib/format';
 export type Relax = { label: string; count: number; apply: () => void };
 
 /** The empty result: says what was searched, what would find something, and what Buster leaves out on purpose. */
-export function NoResults({ query, filtered, relax, skipped, onRules }: { query: string; filtered: boolean; relax: Relax[]; skipped: string[]; onRules: () => void }) {
+export function NoResults({ query, filtered, relax, skipped, problem, onRules }: { query: string; filtered: boolean; relax: Relax[]; skipped: string[]; problem?: string | null; onRules: () => void }) {
   return (
     <div className="empty">
       <div className="noresults">
         <h2>No results</h2>
-        <p>{query ? `Nothing matches “${query}”${filtered ? ' with these filters' : ''}.` : 'No files of this type.'}</p>
+        <p>{problem ? `Cannot search for that: ${problem}.` : query ? `Nothing matches “${query}”${filtered ? ' with these filters' : ''}.` : 'No files of this type.'}</p>
         {relax.length > 0 && (
           <div className="relax" aria-label="What would find something">
             <div className="hlabel">Try instead</div>

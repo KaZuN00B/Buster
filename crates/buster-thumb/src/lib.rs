@@ -195,3 +195,138 @@ pub fn known_folders() -> Vec<(String, String)> {
         })
         .collect()
 }
+
+/// Put these files on the clipboard the way Explorer's Copy does, so Ctrl+V in Explorer, mail or chat pastes the files.
+pub fn copy_files(paths: &[String]) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, POINT};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+    };
+    use windows::Win32::System::Ole::CF_HDROP;
+    use windows::Win32::UI::Shell::DROPFILES;
+    if paths.is_empty() {
+        return Err("nothing to copy".into());
+    }
+    // a DROPFILES header, then every path as UTF-16 ending in NUL, then one more NUL
+    let mut text: Vec<u16> = Vec::new();
+    for p in paths {
+        text.extend(p.encode_utf16());
+        text.push(0);
+    }
+    text.push(0);
+    let header = std::mem::size_of::<DROPFILES>();
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, header + text.len() * 2)
+            .map_err(|e| e.to_string())?;
+        let base = GlobalLock(h) as *mut u8;
+        if base.is_null() {
+            let _ = GlobalFree(Some(h));
+            return Err("out of memory".into());
+        }
+        let df = DROPFILES {
+            pFiles: header as u32,
+            pt: POINT { x: 0, y: 0 },
+            fNC: false.into(),
+            fWide: true.into(),
+        };
+        std::ptr::write_unaligned(base as *mut DROPFILES, df);
+        std::ptr::copy_nonoverlapping(text.as_ptr() as *const u8, base.add(header), text.len() * 2);
+        let _ = GlobalUnlock(h);
+        if let Err(e) = OpenClipboard(None) {
+            let _ = GlobalFree(Some(h));
+            return Err(e.to_string());
+        }
+        let _ = EmptyClipboard();
+        let r = SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0)));
+        let _ = CloseClipboard();
+        match r {
+            Ok(_) => Ok(()), // the clipboard owns the memory now
+            Err(e) => {
+                let _ = GlobalFree(Some(h));
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+/// Put plain text on the clipboard.
+pub fn copy_text(text: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).map_err(|e| e.to_string())?;
+        let base = GlobalLock(h) as *mut u16;
+        if base.is_null() {
+            let _ = GlobalFree(Some(h));
+            return Err("out of memory".into());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), base, wide.len());
+        let _ = GlobalUnlock(h);
+        if let Err(e) = OpenClipboard(None) {
+            let _ = GlobalFree(Some(h));
+            return Err(e.to_string());
+        }
+        let _ = EmptyClipboard();
+        let r = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(h.0)));
+        let _ = CloseClipboard();
+        match r {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let _ = GlobalFree(Some(h));
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
+/// Show the Windows "save as" dialog and return the chosen path, or None if the user cancelled.
+pub fn pick_save(owner: isize, title: &str, file_name: &str, ext: &str) -> Option<String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileSaveDialog, IFileSaveDialog, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+        SIGDN_FILESYSPATH,
+    };
+    let (title, file_name, ext) = (title.to_string(), file_name.to_string(), ext.to_string());
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let result = (|| -> Option<String> {
+            let dlg: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let opts = dlg.GetOptions().ok()?;
+            dlg.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)
+                .ok()?;
+            dlg.SetTitle(&HSTRING::from(title.as_str())).ok()?;
+            dlg.SetFileName(&HSTRING::from(file_name.as_str())).ok()?;
+            dlg.SetDefaultExtension(&HSTRING::from(ext.as_str())).ok()?;
+            let owner = if owner == 0 {
+                None
+            } else {
+                Some(HWND(owner as *mut c_void))
+            };
+            dlg.Show(owner).ok()?; // an error here means the user cancelled
+            let item = dlg.GetResult().ok()?;
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let s = name.to_string().ok();
+            CoTaskMemFree(Some(name.0 as *const c_void));
+            s
+        })();
+        CoUninitialize();
+        result
+    })
+    .join()
+    .ok()
+    .flatten()
+}

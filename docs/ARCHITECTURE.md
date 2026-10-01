@@ -124,7 +124,11 @@ The exact total is computed on another thread and pushed to the UI as an event.
 ## UI and IPC
 
 - Commands take typed arguments and validate them in Rust (query length and characters, extension lists, settings values). The UI never sends a file path: open, reveal, thumbnail and duplicate actions refer to a row of a backend session, and the backend looks the path up.
-- Push events replace polling: `engine-status`, `search-count`, `index-changed` (coalesced to at most once per 1.5 s), `volumes-changed`, `settings-changed`, `menu`.
+- Push events replace polling: `engine-status`, `search-count`, `index-changed` (coalesced to at most once per 1.5 s), `volumes-changed`, `settings-changed`, `paused`, `menu`.
+- Selecting several rows is UI state; the backend gets positions of the current search and resolves paths itself (`copy_selection`, `export_results`). Files go to the clipboard as `CF_HDROP` (`buster-thumb::copy_files`), results as `CF_UNICODETEXT`, and the save dialog is a native `IFileSaveDialog`. Export is capped at 200,000 rows.
+- **Pause** is a flag on the engine. The USN watcher and folder-watcher callbacks block while it is set (`Engine::hold`), so the journal and the watcher buffer keep the changes and nothing is lost; a long pause can overflow them, and then the normal re-baseline or re-walk path runs.
+- `Engine::explain(path)` checks, in order: path shape, drive present, drive switched off, the folder rules (`ScopeRules::why_skipped`), the index (`Generation::find_path`), the disk. `Generation::folder_weights` counts files per folder subtree in one pass and drops folders that are almost entirely one subfolder. `Engine::activity` is a ring of the last 200 events.
+- `src-tauri/src/library.rs` keeps pinned paths and recently opened paths in `library.json` (written atomically, cleaned on load: drive-letter paths only, capped at 100 and 30). `pin_selection` takes paths from the backend search session like the copy commands; `library_open` and `library_unpin` take a position in the backend's own list. `open_item` and the quick bar's open call `library::note_opened`, which records only while "Remember my searches" is on.
 - Thumbnails are served by the custom `bthumb://` protocol into ordinary `<img>` tags. A pool of four worker threads handles requests newest first, drops requests whose search is gone, and keeps up to 160 MB of PNGs in an LRU cache.
 - The Tauri capability set is minimal: events and app info. No filesystem, shell or HTTP plugin is exposed to the page.
 

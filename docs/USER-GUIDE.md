@@ -20,12 +20,13 @@ Buster finds files and folders on your computer instantly and helps you clean up
 14. [Finding duplicates](#finding-duplicates)
 15. [Largest files](#largest-files)
 16. [Choosing what to index](#choosing-what-to-index)
-17. [Drives](#drives)
-18. [Starting with Windows, the tray and the shortcut](#starting-with-windows-the-tray-and-the-shortcut)
-19. [Settings](#settings)
-20. [Menus and shortcuts](#menus-and-shortcuts)
-21. [Troubleshooting and FAQ](#troubleshooting-and-faq)
-22. [Uninstalling](#uninstalling)
+17. [Checking what Buster knows](#checking-what-buster-knows)
+18. [Drives](#drives)
+19. [Starting with Windows, the tray and the shortcut](#starting-with-windows-the-tray-and-the-shortcut)
+20. [Settings](#settings)
+21. [Menus and shortcuts](#menus-and-shortcuts)
+22. [Troubleshooting and FAQ](#troubleshooting-and-faq)
+23. [Uninstalling](#uninstalling)
 
 ## Getting started
 
@@ -68,6 +69,10 @@ Nothing is saved until the last step. Run the wizard again any time from **Tools
 - **Several words** must all be in the name: `report 2025 pdf`.
 - **A word with a backslash** is matched against the whole path: `users\ .png` finds PNG files somewhere under a `users` folder; `projects\buster\ readme` finds files named readme inside `projects\buster`.
 - **Quotes** keep a phrase together: `"annual report"` finds that exact text (with the space) in a name.
+- **Leave a word out** with `!`: `report !draft` finds names with report but not draft. `!\archive\` leaves out anything under a folder named archive.
+- **Either of two** with `|`: `invoice|receipt` finds names with either word.
+- **Patterns** with `*` (any run of characters) and `?` (one character) match the whole name: `*.pdf` finds every PDF, `report*` names that start with report, `?-final.txt` one character then `-final.txt`. Combine them: `*.jpg|*.png !thumb*`. Windows does not allow `* ? | "` in file names, so these never clash with a real name.
+- **Regular expressions** with `regex:` match anywhere in the name, ignoring case: `regex:^IMG_\d{4}\.jpg$`. Put the expression in quotes if it contains a space: `regex:"^my (doc|file)"`. `!regex:...` leaves out matches. A broken expression says what is wrong instead of listing anything.
 - An empty search shows everything.
 - **Esc** clears the search and returns to the full list.
 
@@ -132,6 +137,14 @@ All filters combine with each other and with your search text.
 | Open | Double-click, or press Enter |
 | Show in Explorer | Ctrl + Enter, or the folder button on the row |
 | Copy path | Ctrl + Shift + C, or the copy button on the row |
+| Choose several | Ctrl + click adds or removes a row; Shift + click or Shift + Arrow chooses a range |
+| Copy the chosen files, paths or names | The bar that appears above the status line, or right-click |
+| Pin a file or folder | Right-click, or the Pin button on the selection bar. Pinned items live under Tools, Pinned and recent files |
+| Export every result | The Export button: copy or save all results (up to 200,000) as paths or as a CSV file |
+
+**Copy files** puts the files themselves on the clipboard, so Ctrl + V in Explorer, an email or a chat window pastes them (Explorer copies them, it does not move them). The CSV has the columns Name, Path, Size, Modified (UTC) and Type, in the order of your results, and opens in Excel with accents intact.
+
+**Pinned and recent files** (Tools menu): the files you pinned, in the order you pinned them (up to 100), and the last 30 files you opened from Buster, newest first (from the main window or the quick bar). Click one to open it, **Show** reveals it in Explorer, **Unpin** removes a pin, **Clear** forgets the recent list. A file that has been deleted or moved is shown dimmed. Recent files follow Settings, General, **Remember my searches**: while it is off nothing is recorded, and turning it off erases the list. Both lists are kept on this PC in `library.json` next to `settings.json`.
 
 Buster never changes files from the results list. The only feature that removes files is the duplicate finder, described below.
 
@@ -193,6 +206,13 @@ Open **Settings → Indexing** (or the wizard's second step).
 
 The rules apply to the first scan and also to changes made later, so a file created in a skipped folder never appears. In Settings the rules are applied with **Apply and re-index**; Buster then rebuilds the index in the background (a few seconds on a fast SSD) and saves it. If you choose "only my folders" you must add at least one folder.
 
+## Checking what Buster knows
+
+- **Tools → Why isn't a file found…** Paste the full path of a file or folder. Buster answers in plain words: it is in the index (then a filter or the hidden-files setting is hiding it), it is left out by one of your rules (it names the rule and links to Settings → Indexing), it is not on the disk, its drive is not connected or still being scanned, or updates are paused.
+- **Tools → Activity log** lists what the index did lately: scans, saved copies, drives added or removed, rule changes, pauses.
+- **Pause live updates** (Tools menu, the tray menu, or the status bar chip) stops Buster reading changes, for a game, a build or a battery. Nothing is lost; it catches up when you resume. Pausing is not remembered across restarts.
+- **Settings → Indexing → What fills the index** shows the folders with the most files. Click **Leave out** to add one to the list of folders never indexed, then **Apply and re-index**.
+
 ## Drives
 
 - **Fixed NTFS drives** are read from the file table, which is why indexing is so fast.
@@ -236,7 +256,7 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 | File | Open, Show in Explorer, Copy path, Re-index now, Open settings folder, Exit |
 | Edit | Find, Clear search, Cut, Copy, Paste, Select all |
 | View | Details list, Thumbnails, Preview pane, thumbnail size, Theme, Full screen |
-| Tools | Find duplicates, Largest files, File types, Settings, Setup wizard, Quick search bar |
+| Tools | Find duplicates, Largest files, Why isn't a file found, Pinned and recent files, Activity log, Pause live updates, File types, Settings, Setup wizard, Quick search bar |
 | Help | Documentation, Report an issue, Check for updates (opens the releases page), Keyboard shortcuts, About |
 
 | Shortcut | Action |

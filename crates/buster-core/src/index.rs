@@ -56,24 +56,101 @@ impl OwnedRecord {
 }
 
 /// Search words: separated by whitespace, except inside double quotes, which keep a phrase together (the quotes are
-/// dropped). An unclosed quote runs to the end.
-fn split_terms(s: &str) -> Vec<String> {
-    let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
+/// dropped). An unclosed quote runs to the end. The flag says the word began with an unquoted `!` (dropped): "not".
+fn split_terms(s: &str) -> Vec<(String, bool)> {
+    let (mut out, mut cur, mut quoted, mut neg) = (Vec::new(), String::new(), false, false);
     for c in s.chars() {
         match c {
             '"' => quoted = !quoted,
             c if c.is_whitespace() && !quoted => {
                 if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                    out.push((std::mem::take(&mut cur), neg));
                 }
+                neg = false;
             }
+            '!' if cur.is_empty() && !quoted && !neg => neg = true,
             c => cur.push(c),
         }
     }
     if !cur.is_empty() {
-        out.push(cur);
+        out.push((cur, neg));
     }
     out
+}
+
+/// One test on a case-folded file name, beyond a plain substring.
+#[derive(Clone)]
+enum Pred {
+    /// `*` any run of characters, `?` one character; the whole name must match.
+    Glob(Vec<u8>),
+    Re(regex::bytes::Regex),
+    /// `a|b`: any alternative (an empty list matches nothing).
+    Any(Vec<Pred>),
+    Sub(Vec<u8>),
+}
+
+impl Pred {
+    fn of(folded: Vec<u8>) -> Pred {
+        if folded.iter().any(|&c| c == b'*' || c == b'?') {
+            Pred::Glob(folded)
+        } else {
+            Pred::Sub(folded)
+        }
+    }
+
+    fn hit(&self, name: &[u8]) -> bool {
+        match self {
+            Pred::Glob(p) => glob(p, name),
+            Pred::Re(r) => r.is_match(name),
+            Pred::Any(v) => v.iter().any(|p| p.hit(name)),
+            Pred::Sub(t) => memchr::memmem::find(name, t).is_some(),
+        }
+    }
+}
+
+/// Length in bytes of the UTF-8 character that starts with byte `b`.
+fn char_len(b: u8) -> usize {
+    match b {
+        0xF0.. => 4,
+        0xE0.. => 3,
+        0xC0.. => 2,
+        _ => 1,
+    }
+}
+
+/// Shell-style match of the whole of `s` against pattern `p` (`*`, `?`); the last `*` seen is retried on a mismatch.
+fn glob(p: &[u8], s: &[u8]) -> bool {
+    let (mut pi, mut si, mut star, mut mark) = (0, 0, usize::MAX, 0);
+    while si < s.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            (star, mark, pi) = (pi, si, pi + 1);
+        } else if pi < p.len() && p[pi] == b'?' {
+            si = (si + char_len(s[si])).min(s.len());
+            pi += 1;
+        } else if pi < p.len() && p[pi] == s[si] {
+            (pi, si) = (pi + 1, si + 1);
+        } else if star != usize::MAX {
+            mark = (mark + char_len(s[mark])).min(s.len());
+            (pi, si) = (star + 1, mark);
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == b'*')
+}
+
+/// `regex:pattern`, matched anywhere in the name, ignoring case. The error is the one line a person needs.
+fn regex_pred(pattern: &str) -> Result<Pred, String> {
+    regex::bytes::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .build()
+        .map(Pred::Re)
+        .map_err(|e| {
+            let text = e.to_string();
+            let line = text.lines().last().unwrap_or("").trim();
+            format!("regex: {}", line.strip_prefix("error: ").unwrap_or(line))
+        })
 }
 
 /// Where a set of matches lives, what it is and when it changed. Counts are exact; the lists are the biggest groups.
@@ -104,11 +181,20 @@ fn year_of(filetime: u64) -> i32 {
 pub type Change = ((u8, u64), Vec<OwnedRecord>);
 
 /// Parsed query: whitespace-separated AND terms. A term with `\` or `/` is matched against the full path,
-/// other terms against the file name. Case-insensitive substring.
+/// other terms against the file name. Case-insensitive substring, except: `*` and `?` make the term a pattern for the
+/// whole name, `a|b` accepts either, `regex:...` is a regular expression, and a leading `!` turns the term around.
 #[derive(Clone)]
 pub struct Query {
+    /// Plain substrings of the name; the longest drives the scan, so a pattern, `|` or `regex:` term never lands here.
     name_terms: Vec<Vec<u8>>,
     path_terms: Vec<Vec<u8>>,
+    /// Other things every name must satisfy, and things no name may satisfy.
+    name_preds: Vec<Pred>,
+    not_preds: Vec<Pred>,
+    /// Path pieces the full path must not contain.
+    not_path: Vec<Vec<u8>>,
+    /// Why the search text could not be used as typed (a bad regular expression); such a query matches nothing.
+    problem: Option<String>,
     /// Bitmask of `kind::bit(k)`; 0 matches every kind.
     kinds: u16,
     /// Folded extensions (no dot) that also pass the type filter, for user-defined file types.
@@ -135,6 +221,10 @@ impl Query {
         let mut q = Query {
             name_terms: vec![],
             path_terms: vec![],
+            name_preds: vec![],
+            not_preds: vec![],
+            not_path: vec![],
+            problem: None,
             kinds: 0,
             exts: Vec::new(),
             min_size: 0,
@@ -148,14 +238,49 @@ impl Query {
             attr_any: 0,
             attr_none: 0,
         };
-        for t in split_terms(s) {
-            if t.contains(['\\', '/']) {
-                q.path_terms.push(fold(&t.replace('/', "\\")));
+        for (t, neg) in split_terms(s) {
+            let pred = if t.get(..6).is_some_and(|h| h.eq_ignore_ascii_case("regex:")) {
+                regex_pred(&t[6..]).unwrap_or_else(|e| {
+                    q.problem = Some(e);
+                    Pred::Any(vec![])
+                })
+            } else if t.contains(['\\', '/']) {
+                let p = fold(&t.replace('/', "\\"));
+                if neg {
+                    &mut q.not_path
+                } else {
+                    &mut q.path_terms
+                }
+                .push(p);
+                continue;
             } else {
-                q.name_terms.push(fold(&t));
+                let mut alts: Vec<Pred> = t
+                    .split('|')
+                    .filter(|a| !a.is_empty())
+                    .map(|a| Pred::of(fold(a)))
+                    .collect();
+                match (alts.len(), alts.pop()) {
+                    (1, Some(Pred::Sub(w))) if !neg => {
+                        q.name_terms.push(w);
+                        continue;
+                    }
+                    (1, Some(one)) => one,
+                    (_, last) => Pred::Any(alts.into_iter().chain(last).collect()),
+                }
+            };
+            if neg {
+                &mut q.not_preds
+            } else {
+                &mut q.name_preds
             }
+            .push(pred);
         }
         q
+    }
+
+    /// Why the search text cannot be used as typed, if so (see the `regex:` term).
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
     }
 
     pub fn with_kinds(mut self, mask: u16) -> Query {
@@ -254,6 +379,13 @@ impl Query {
                 return false;
             }
         }
+        if !self.name_preds.is_empty() || !self.not_preds.is_empty() {
+            let n = s.folded_name(i);
+            if !self.name_preds.iter().all(|p| p.hit(n)) || self.not_preds.iter().any(|p| p.hit(n))
+            {
+                return false;
+            }
+        }
         true
     }
 
@@ -270,16 +402,16 @@ impl Query {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.name_terms.is_empty()
-            && self.path_terms.is_empty()
-            && self.kinds == 0
-            && self.exts.is_empty()
-            && !self.has_record_filters()
+        self.is_listing() && self.kinds == 0 && self.exts.is_empty() && !self.has_record_filters()
     }
 
     /// No text terms: the result is "everything of these kinds", which can be listed in name order without scanning.
     pub fn is_listing(&self) -> bool {
-        self.name_terms.is_empty() && self.path_terms.is_empty()
+        self.name_terms.is_empty()
+            && self.path_terms.is_empty()
+            && self.name_preds.is_empty()
+            && self.not_preds.is_empty()
+            && self.not_path.is_empty()
     }
 
     /// Longest name term drives the SIMD scan; the rest are verified per candidate.
@@ -470,6 +602,75 @@ impl Generation {
         Some(keys.into_iter().take(k).map(|v| v as u32).collect())
     }
 
+    /// The record whose full path is `path` (ignoring case), if the index has it.
+    pub fn find_path(&self, path: &str) -> Option<u32> {
+        let p = path.trim().replace('/', "\\");
+        let p = p.trim_end_matches('\\');
+        let name = p.rsplit('\\').next().filter(|n| !n.is_empty())?;
+        let q = Query::parse(&format!("\"{name}\" \"{p}\""));
+        self.search_first(&q, 64)
+            .into_iter()
+            .find(|&g| self.path(g).eq_ignore_ascii_case(p))
+    }
+
+    /// The folders that hold the most files (all levels below them counted), biggest first, each with its path. A folder
+    /// is left out when nearly all of it is one subfolder, because that subfolder says it better. Drive roots are left out.
+    pub fn folder_weights(&self, top: usize) -> Vec<(String, usize)> {
+        let mut sub: HashMap<u32, usize> = HashMap::new();
+        for g in 0..(self.nb() as usize + self.overlay.len()) as u32 {
+            if g < self.nb() && self.is_dead(g) {
+                continue;
+            }
+            if let Some(p) = self.parent_of(g) {
+                *sub.entry(p).or_default() += 1;
+            }
+        }
+        // depth of every folder that has children, so the deepest are added to their parents first
+        let mut depth: HashMap<u32, u32> = HashMap::new();
+        let dirs: Vec<u32> = sub.keys().copied().collect();
+        for &d in &dirs {
+            let (mut chain, mut cur, mut known) = (Vec::new(), d, 0u32);
+            loop {
+                if let Some(&k) = depth.get(&cur) {
+                    known = k;
+                    break;
+                }
+                chain.push(cur);
+                match self.parent_of(cur) {
+                    Some(p) if chain.len() < 256 => cur = p,
+                    _ => break,
+                }
+            }
+            for (n, &c) in chain.iter().rev().enumerate() {
+                depth.insert(c, known + n as u32 + 1);
+            }
+        }
+        let mut order = dirs;
+        order.sort_unstable_by_key(|d| std::cmp::Reverse(depth.get(d).copied().unwrap_or(0)));
+        let mut biggest_child: HashMap<u32, usize> = HashMap::new();
+        for &d in &order {
+            let total = sub[&d];
+            if let Some(p) = self.parent_of(d) {
+                *sub.entry(p).or_default() += total;
+                let b = biggest_child.entry(p).or_default();
+                *b = (*b).max(total);
+            }
+        }
+        let mut list: Vec<(u32, usize)> = sub
+            .iter()
+            .filter(|&(&d, &n)| {
+                self.parent_of(d).is_some()
+                    && (n - biggest_child.get(&d).copied().unwrap_or(0)) * 10 >= n
+            })
+            .map(|(&d, &n)| (d, n))
+            .collect();
+        list.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        list.into_iter()
+            .take(top)
+            .map(|(d, n)| (self.path(d), n))
+            .collect()
+    }
+
     /// The folders, kinds and years of the matches `ids`; at most `top` folders and years are listed.
     pub fn facets(&self, ids: &[u32], top: usize) -> Facets {
         let mut dirs: HashMap<u32, usize> = HashMap::new();
@@ -626,12 +827,11 @@ impl Generation {
                 return false;
             }
         }
-        if !q.path_terms.is_empty() {
+        if !q.path_terms.is_empty() || !q.not_path.is_empty() {
             let p = fold(&self.path(g));
-            for t in &q.path_terms {
-                if memchr::memmem::find(&p, t).is_none() {
-                    return false;
-                }
+            let has = |t: &Vec<u8>| memchr::memmem::find(&p, t).is_some();
+            if !q.path_terms.iter().all(has) || q.not_path.iter().any(has) {
+                return false;
             }
         }
         true
@@ -711,6 +911,11 @@ impl Generation {
         q.path_terms.iter().enumerate().all(|(t, term)| {
             let cut = term.iter().rposition(|&c| c == b'\\').unwrap_or(0);
             f >> t & 1 != 0 || (f >> (4 + t) & 1 != 0 && name.starts_with(&term[cut + 1..]))
+        }) && (q.not_path.is_empty() || {
+            let p = fold(&self.path(g));
+            !q.not_path
+                .iter()
+                .any(|t| memchr::memmem::find(&p, t).is_some())
         })
     }
 
@@ -1132,6 +1337,89 @@ mod tests {
     }
 
     #[test]
+    fn patterns_alternatives_not_and_regex() {
+        let idx = Index::new(base());
+        idx.apply(vec![
+            ((b'C', 30), vec![rec(30, 10, "report_final.pdf", 0)]),
+            ((b'C', 31), vec![rec(31, 10, "Ünïcode.txt", 0)]),
+        ]);
+        let g = idx.load();
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&g, "*.pdf"), v(&["report.pdf", "report_final.pdf"]));
+        assert_eq!(
+            names(&g, "rep*.pdf"),
+            v(&["report.pdf", "report_final.pdf"])
+        );
+        assert_eq!(names(&g, "rep*"), v(&["report.pdf", "report_final.pdf"]));
+        assert_eq!(names(&g, "report.p?f"), v(&["report.pdf"]));
+        assert!(
+            names(&g, "pdf*").is_empty(),
+            "a pattern must match the whole name"
+        );
+        assert_eq!(
+            names(&g, "?nïcode.txt"),
+            v(&["Ünïcode.txt"]),
+            "? is one character, not one byte"
+        );
+        assert_eq!(
+            names(&g, "notes|report.pdf"),
+            v(&["notes.txt", "report.pdf"])
+        );
+        assert_eq!(
+            names(&g, "*.txt|*.pdf !final"),
+            v(&["notes.txt", "report.pdf", "Ünïcode.txt"])
+        );
+        assert_eq!(names(&g, "rep !final"), v(&["report.pdf"]));
+        assert_eq!(
+            names(&g, "!rep"),
+            v(&[".", "Admin", "Users", "notes.txt", "Ünïcode.txt"])
+        );
+        assert_eq!(names(&g, "!*.pdf !*.txt"), v(&[".", "Admin", "Users"]));
+        assert!(Query::parse("!").is_empty(), "a lone ! is nothing");
+        assert_eq!(names(&g, "regex:^rep.*l\\.pdf$"), v(&["report_final.pdf"]));
+        assert_eq!(
+            names(&g, "regex:^REPORT"),
+            v(&["report.pdf", "report_final.pdf"]),
+            "case is ignored"
+        );
+        assert_eq!(
+            names(&g, "!regex:\\.(pdf|txt)$"),
+            v(&[".", "Admin", "Users"])
+        );
+        assert_eq!(
+            names(&g, "regex:\"^rep\" pdf"),
+            v(&["report.pdf", "report_final.pdf"]),
+            "regex and plain terms combine"
+        );
+        assert_eq!(names(&g, "users\\ !final .pdf"), v(&["report.pdf"]));
+        assert_eq!(
+            names(&g, "!users\\admin\\ .pdf"),
+            v(&["report_final.pdf"]),
+            "a path with ! leaves a folder out"
+        );
+        assert_eq!(
+            names(&g, "users\\ !admin\\"),
+            v(&["Admin", "report_final.pdf", "Ünïcode.txt"])
+        );
+        let bad = Query::parse("regex:(unclosed");
+        assert!(bad.problem().unwrap().starts_with("regex:"));
+        assert_eq!(
+            g.search_count(&bad),
+            0,
+            "a broken expression matches nothing"
+        );
+        assert!(Query::parse("report !x").problem().is_none());
+        assert_eq!(
+            g.search_count(&Query::parse("!rep")),
+            5,
+            "counting agrees with listing"
+        );
+        // an exclamation mark inside quotes is part of the name
+        let q = Query::parse("\"!x\"");
+        assert!(q.not_preds.is_empty() && q.name_terms == vec![b"!x".to_vec()]);
+    }
+
+    #[test]
     fn facets_count_folders_kinds_and_years() {
         // 2020-06-15 and 2024-01-02 as FILETIMEs
         let ft = |days_since_1601: u64| days_since_1601 * 864_000_000_000;
@@ -1171,10 +1459,66 @@ mod tests {
     }
 
     #[test]
+    fn find_path_and_folder_weights() {
+        let idx = Index::new(base());
+        idx.apply(vec![
+            ((b'C', 60), vec![rec(60, 10, "Big", ATTR_DIR)]),
+            ((b'C', 61), vec![rec(61, 60, "Deep", ATTR_DIR)]),
+        ]);
+        let files: Vec<Change> = (0..40u64)
+            .map(|i| {
+                (
+                    (b'C', 100 + i),
+                    vec![rec(100 + i, 61, &format!("f{i}.dat"), 0)],
+                )
+            })
+            .chain((0..8u64).map(|i| {
+                (
+                    (b'C', 200 + i),
+                    vec![rec(200 + i, 60, &format!("g{i}.dat"), 0)],
+                )
+            }))
+            .collect();
+        idx.apply(files);
+        let g = idx.load();
+        let hit = g.find_path("c:/users/ADMIN/report.pdf").unwrap();
+        assert_eq!(g.name(hit), "report.pdf");
+        assert!(g.find_path("C:\\Users\\Admin\\nothere.pdf").is_none());
+        assert!(
+            g.find_path("C:\\Users\\report.pdf").is_none(),
+            "right name, wrong folder"
+        );
+        let w = g.folder_weights(10);
+        // Deep holds 40 files; Big holds 8 of its own plus Deep's 41 (a folder and 40 files): not "mostly one subfolder"
+        assert_eq!(w[0], ("C:\\Users\\Big".to_string(), 49));
+        assert!(w
+            .iter()
+            .any(|(p, n)| p == "C:\\Users\\Big\\Deep" && *n == 40));
+        assert!(w.iter().all(|(p, _)| p != "C:"), "drive roots are left out");
+        // Users contains almost only Big, so Big is listed instead
+        assert!(w.iter().all(|(p, _)| p != "C:\\Users"));
+    }
+
+    #[test]
     fn quotes_keep_a_phrase_together() {
-        assert_eq!(split_terms("a  \"b c\" d"), vec!["a", "b c", "d"]);
-        assert_eq!(split_terms("\"\\my docs\\\" x"), vec!["\\my docs\\", "x"]);
-        assert_eq!(split_terms("  \"open end"), vec!["open end"]);
+        let words = |s: &str| {
+            split_terms(s)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words("a  \"b c\" d"), vec!["a", "b c", "d"]);
+        assert_eq!(
+            split_terms("!a b !\"c d\" \"!e\""),
+            vec![
+                ("a".into(), true),
+                ("b".into(), false),
+                ("c d".into(), true),
+                ("!e".into(), false)
+            ]
+        );
+        assert_eq!(words("\"\\my docs\\\" x"), vec!["\\my docs\\", "x"]);
+        assert_eq!(words("  \"open end"), vec!["open end"]);
         assert!(split_terms("\"\"  ").is_empty());
         let idx = Index::new(base());
         idx.apply(vec![

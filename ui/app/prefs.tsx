@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { api, type DriveInfo, type VolumeInfo } from '../lib/api';
+import { formatInt } from '../lib/format';
 import { DEFAULT_ACCENT, type General, type Indexing, type Settings, type Updater } from '../lib/settings';
 import { Choice, FolderList, Row, Seg, Switch, Tick } from './controls';
 
@@ -253,5 +254,41 @@ export function GeneralPanel({ s, update, live }: P & { live: boolean }) {
       </Row>
       {err && <p className="err">{err}</p>}
     </>
+  );
+}
+
+/** The biggest folders of the index, each with a one-click "Leave out". */
+export function WeightMap({ excluded, onExclude }: { excluded: string[]; onExclude: (path: string) => void }) {
+  const [rows, setRows] = useState<[string, number][] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => (setBusy(true), api.folderWeights().then((r) => (setRows(r), setBusy(false))));
+  const lower = excluded.map((e) => e.toLowerCase());
+  const covered = (p: string) => lower.some((e) => p.toLowerCase() === e || p.toLowerCase().startsWith(e + '\\'));
+  return (
+    <div className="fgroup">
+      <div className="slabel">What fills the index</div>
+      {rows === null ? (
+        <button className="btn small ghost" disabled={busy} onClick={load}>
+          {busy ? 'Counting…' : 'Show the biggest folders'}
+        </button>
+      ) : (
+        <ul className="flist weights" aria-label="Biggest folders">
+          {rows.map(([p, n]) => (
+            <li key={p}>
+              <code title={p}>{p}</code>
+              <span className="shint">{formatInt(n)} files</span>
+              {covered(p) ? (
+                <span className="shint">left out</span>
+              ) : (
+                <button className="link" onClick={() => onExclude(p)}>
+                  Leave out
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {rows !== null && <p className="shint">Leaving a folder out makes the index smaller and faster. Press Apply and re-index to use the change.</p>}
+    </div>
   );
 }

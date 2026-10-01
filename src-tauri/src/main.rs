@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod library;
 mod menu;
 mod quick;
 mod settings;
@@ -31,6 +32,7 @@ struct AppState {
     settings: Mutex<settings::Settings>,
     dups: Mutex<Option<DupSession>>,
     quick: quick::Quick,
+    library: library::Library,
 }
 
 #[derive(Serialize)]
@@ -42,6 +44,8 @@ struct SearchReply {
     known: usize,
     complete: bool,
     elapsed_ms: f64,
+    /// The search text could not be used as typed; there are no rows.
+    problem: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -105,6 +109,7 @@ fn search(
     let mut s = Session::new(gen, &query, &filters, sort, desc, limit);
     let rows = s.rows(0, limit);
     let (known, complete) = s.known();
+    let problem = s.problem();
     let elapsed_ms = t.elapsed().as_secs_f64() * 1e3;
     if !complete {
         // Exact total is computed off the request path and pushed when ready (skipped if a newer search superseded this one).
@@ -122,6 +127,7 @@ fn search(
         known,
         complete,
         elapsed_ms,
+        problem,
     })
 }
 
@@ -181,6 +187,206 @@ fn facets(
     })
 }
 
+/// Paths of the chosen rows of the current search, taken from the backend session (never from the page).
+fn paths_of(state: &AppState, seq: u64, positions: &[u32]) -> Result<Vec<String>, String> {
+    if positions.is_empty() || positions.len() > 5000 {
+        return Err("choose between 1 and 5000 items".into());
+    }
+    let mut pos: Vec<u32> = positions.to_vec();
+    pos.sort_unstable();
+    pos.dedup();
+    let mut g = state.session.lock().unwrap();
+    let Some((s, sess)) = g.as_mut().filter(|(s, _)| *s == seq) else {
+        return Err("stale".into());
+    };
+    let _ = s;
+    Ok(pos
+        .iter()
+        .filter_map(|&p| sess.path_at(p as usize))
+        .collect())
+}
+
+/// Copy the chosen results: `files` puts the files themselves on the clipboard (paste into Explorer, mail, chat),
+/// `paths` and `names` put text. Returns how many were copied.
+#[tauri::command(async)]
+fn copy_selection(
+    state: State<'_, AppState>,
+    seq: u64,
+    positions: Vec<u32>,
+    kind: String,
+) -> Result<usize, String> {
+    let paths = paths_of(&state, seq, &positions)?;
+    match kind.as_str() {
+        "files" => {
+            let alive: Vec<String> = paths
+                .into_iter()
+                .filter(|p| std::fs::symlink_metadata(p).is_ok())
+                .collect();
+            if alive.is_empty() {
+                return Err("Those files no longer exist".into());
+            }
+            buster_thumb::copy_files(&alive)?;
+            Ok(alive.len())
+        }
+        "paths" => {
+            buster_thumb::copy_text(&paths.join("\r\n"))?;
+            Ok(paths.len())
+        }
+        "names" => {
+            let names: Vec<&str> = paths
+                .iter()
+                .map(|p| p.rsplit('\\').next().unwrap_or(p))
+                .collect();
+            buster_thumb::copy_text(&names.join("\r\n"))?;
+            Ok(names.len())
+        }
+        _ => Err("unknown copy kind".into()),
+    }
+}
+
+const EXPORT_MAX: usize = 200_000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportReply {
+    count: usize,
+    /// There were more matches than the export limit.
+    truncated: bool,
+    /// Where the file was saved (target `file`); None if the user cancelled the dialog.
+    file: Option<String>,
+}
+
+const KIND_LABELS: [&str; 12] = [
+    "Other",
+    "Folder",
+    "Image",
+    "Video",
+    "Audio",
+    "PDF",
+    "Word",
+    "Excel",
+    "PowerPoint",
+    "Text",
+    "Archive",
+    "App",
+];
+
+/// Unix milliseconds as `2026-10-01 12:30:05` (UTC), without a date library.
+fn utc_text(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let secs = ms / 1000;
+    let z = secs.div_euclid(86_400) + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let t = secs.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        t / 3600,
+        t % 3600 / 60,
+        t % 60
+    )
+}
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Every result of the current search (up to 200,000) as a list of paths or as CSV (name, path, size, modified, type),
+/// copied to the clipboard or saved to a file the user picks.
+#[tauri::command(async)]
+fn export_results(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    seq: u64,
+    format: String,
+    target: String,
+) -> Result<ExportReply, String> {
+    let (rows, truncated) = {
+        let mut g = state.session.lock().unwrap();
+        match g.as_mut() {
+            Some((s, sess)) if *s == seq => sess.all_rows(EXPORT_MAX),
+            _ => return Err("stale".into()),
+        }
+    };
+    let text = match format.as_str() {
+        "paths" => rows
+            .iter()
+            .map(|r| r.path.as_str())
+            .collect::<Vec<_>>()
+            .join("\r\n"),
+        "csv" => {
+            let mut out = String::from("Name,Path,Size,Modified (UTC),Type\r\n");
+            for r in &rows {
+                out.push_str(&format!(
+                    "{},{},{},{},{}\r\n",
+                    csv_field(&r.name),
+                    csv_field(&r.path),
+                    if r.is_dir {
+                        String::new()
+                    } else {
+                        r.size.to_string()
+                    },
+                    utc_text(r.modified),
+                    KIND_LABELS.get(r.kind as usize).copied().unwrap_or("Other"),
+                ));
+            }
+            out
+        }
+        _ => return Err("unknown format".into()),
+    };
+    let count = rows.len();
+    match target.as_str() {
+        "clipboard" => {
+            buster_thumb::copy_text(&text)?;
+            Ok(ExportReply {
+                count,
+                truncated,
+                file: None,
+            })
+        }
+        "file" => {
+            let (name, ext) = if format == "csv" {
+                ("Buster results.csv", "csv")
+            } else {
+                ("Buster results.txt", "txt")
+            };
+            let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+            let Some(path) = buster_thumb::pick_save(owner, "Save the results", name, ext) else {
+                return Ok(ExportReply {
+                    count: 0,
+                    truncated,
+                    file: None,
+                });
+            };
+            // a byte order mark lets Excel read the UTF-8 names correctly
+            let mut bytes = if format == "csv" {
+                vec![0xEF, 0xBB, 0xBF]
+            } else {
+                Vec::new()
+            };
+            bytes.extend(text.as_bytes());
+            std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+            Ok(ExportReply {
+                count,
+                truncated,
+                file: Some(path),
+            })
+        }
+        _ => Err("unknown target".into()),
+    }
+}
+
 #[tauri::command(async)]
 fn search_page(
     state: State<'_, AppState>,
@@ -226,6 +432,7 @@ fn open_item(state: State<'_, AppState>, seq: u64, pos: u32) -> Result<(), Strin
         .arg(&path)
         .spawn()
         .map_err(|e| e.to_string())?;
+    library::note_opened(&state, &path);
     Ok(())
 }
 
@@ -398,6 +605,9 @@ fn set_settings(
     let clean = settings.sanitize();
     settings::save(&clean)?;
     *state.settings.lock().unwrap() = clean.clone();
+    if !clean.general.remember_searches {
+        state.library.clear_recent();
+    }
     state.engine.set_drive_config(drive_config(&clean));
     if clean.setup_done {
         state.engine.set_rules(clean.scope_rules()); // rescans only when the folder rules really changed
@@ -425,6 +635,36 @@ fn open_settings_folder() -> Result<(), String> {
 #[tauri::command]
 fn reindex(state: State<'_, AppState>) {
     state.engine.rescan();
+}
+
+/// Why a path is or is not found: indexed, left out by a rule, missing, still being scanned.
+#[tauri::command(async)]
+fn explain_path(state: State<'_, AppState>, path: String) -> buster_engine::Explain {
+    state.engine.explain(&path)
+}
+
+/// The latest indexing events, oldest first.
+#[tauri::command]
+fn activity_log(state: State<'_, AppState>) -> Vec<buster_engine::LogEntry> {
+    state.engine.activity()
+}
+
+/// The folders that hold the most indexed files, as (path, count).
+#[tauri::command(async)]
+fn folder_weights(state: State<'_, AppState>) -> Vec<(String, usize)> {
+    state.engine.folder_weights(40)
+}
+
+#[tauri::command]
+fn get_paused(state: State<'_, AppState>) -> bool {
+    state.engine.paused()
+}
+
+/// Pause or resume live updates; every window hears about it.
+#[tauri::command]
+fn set_paused(app: AppHandle, state: State<'_, AppState>, paused: bool) {
+    state.engine.set_paused(paused);
+    let _ = app.emit("paused", paused);
 }
 
 /// Open one of Buster's own help pages in the default browser. Takes an id, never a URL.
@@ -965,6 +1205,7 @@ fn main() {
                 settings: Mutex::new(initial),
                 dups: Mutex::new(None),
                 quick: quick::Quick::default(),
+                library: library::Library::load(),
             });
             app.set_menu(menu::build(app.handle())?)?;
             {
@@ -985,8 +1226,15 @@ fn main() {
 
             let show = MenuItem::with_id(app, "show", "Show Buster", true, None::<&str>)?;
             let quick = MenuItem::with_id(app, "quick", "Quick search", true, None::<&str>)?;
+            let pause = MenuItem::with_id(
+                app,
+                "pause",
+                "Pause / resume live updates",
+                true,
+                None::<&str>,
+            )?;
             let quit = MenuItem::with_id(app, "quit", "Quit Buster", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &quick, &quit])?;
+            let menu = Menu::with_items(app, &[&show, &quick, &pause, &quit])?;
             TrayIconBuilder::new()
                 .icon(
                     app.default_window_icon()
@@ -999,6 +1247,13 @@ fn main() {
                 .on_menu_event(|app, e| match e.id.as_ref() {
                     "show" => show_main(app),
                     "quick" => quick::show(app, None),
+                    "pause" => {
+                        if let Some(s) = app.try_state::<AppState>() {
+                            let now = !s.engine.paused();
+                            s.engine.set_paused(now);
+                            let _ = app.emit("paused", now);
+                        }
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -1052,9 +1307,16 @@ fn main() {
             search,
             search_page,
             probe,
+            copy_selection,
+            export_results,
             facets,
             reveal,
             open_item,
+            library::pin_selection,
+            library::library_list,
+            library::library_open,
+            library::library_unpin,
+            library::library_clear_recent,
             relaunch_elevated,
             extension_stats,
             get_settings,
@@ -1062,6 +1324,11 @@ fn main() {
             settings_info,
             open_settings_folder,
             reindex,
+            explain_path,
+            activity_log,
+            folder_weights,
+            get_paused,
+            set_paused,
             open_link,
             get_volumes,
             find_duplicates,
@@ -1091,4 +1358,19 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_text_helpers() {
+        assert_eq!(utc_text(0), "");
+        assert_eq!(utc_text(31_536_000_000), "1971-01-01 00:00:00");
+        assert_eq!(utc_text(1_700_000_000_000), "2023-11-14 22:13:20");
+        assert_eq!(csv_field("plain"), "plain");
+        assert_eq!(csv_field("a,b"), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
+    }
 }

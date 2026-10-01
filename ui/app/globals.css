@@ -1729,6 +1729,59 @@ kbd {
 .example:hover {
   border-color: var(--accent);
 }
+.ctxmenu {
+  position: fixed;
+  z-index: 80;
+  min-width: 210px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+}
+.ctxmenu button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  cursor: pointer;
+  text-align: left;
+}
+.ctxmenu button:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+.ctxmenu button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ctxmenu kbd {
+  font-size: 11px;
+  color: var(--muted);
+}
+.csep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+.selbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 10px;
+}
+.notice {
+  color: var(--accent);
+  font-weight: 600;
+}
+.row,
+.tile {
+  user-select: none;
+}
 .noresults {
   max-width: 560px;
 }
@@ -1876,4 +1929,100 @@ kbd {
 .qfoot kbd {
   padding: 0 5px;
   font-size: 11px;
+}
+
+/* ---- trust: check a path, activity log, folder weights ---- */
+.checkrow {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0;
+}
+.checkrow input {
+  flex: 1;
+  min-width: 0;
+}
+.verdict {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+}
+.verdict.skipped,
+.verdict.unknown,
+.verdict.pending {
+  border-left-color: var(--warn);
+}
+.verdict.missing,
+.verdict.invalid {
+  border-left-color: var(--muted);
+}
+.liblist {
+  margin: 4px 0 12px;
+  padding: 0;
+  list-style: none;
+  max-height: 220px;
+  overflow: auto;
+}
+.liblist li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+}
+.liblist li.gone {
+  opacity: 0.55;
+}
+.libmain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 6px 4px;
+  background: none;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.libmain:disabled {
+  cursor: default;
+}
+.libmain b {
+  font-weight: 600;
+}
+.libmain span {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actlog {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 340px;
+  overflow: auto;
+  font-size: 12.5px;
+}
+.actlog li {
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+.actlog time {
+  color: var(--muted);
+  margin-right: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.weights li {
+  flex-wrap: nowrap;
+}
+.pausechip {
+  color: var(--warn);
 }

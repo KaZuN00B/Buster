@@ -15,6 +15,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Narrow** button (folders, types and years of the current results with counts; a click adds a filter), computed in about 0.1 s for a million matches.
 - **Saved and recent searches**: the star in the search box, a list when the box is empty (also in the quick bar), Alt + Up/Down, and Settings > General > Remember my searches. A search is stored as one text with its filters written out.
 
+- **Choosing several results.** Ctrl+click adds or removes a row, Shift+click or Shift+Arrow chooses a range, and a bar shows the count with **Copy files** (paste them into Explorer, mail or chat), **Copy paths** and **Copy names**. The right-click menu offers the same, plus Open and Show in Explorer for one row.
+- **Export.** The Export button copies or saves every result (up to 200,000) as paths or as a CSV file (name, path, size, modified in UTC, type) that opens in Excel.
+- **Why isn't a file found?** (Tools menu.) Paste a path and Buster says whether it is in the index, left out by one of your folder rules (and which), missing from the disk, on a drive that is not connected or still being scanned, or waiting because updates are paused.
+- **Activity log** (Tools menu): the latest scans, saves, drive changes and rule changes with their times.
+- **Pause live updates** (Tools menu, tray menu, or the status bar chip). While paused Buster stops reading changes; nothing is lost, they are read in when you resume.
+- **Search operators.** `!word` leaves a word out (`!\folder\` a folder), `a|b` accepts either, `*` and `?` make a pattern for the whole name (`*.pdf`, `report*`), and `regex:...` matches a regular expression (linear time, ignores case; a broken one is explained instead of searched). They combine with each other, the typed filters and the quick bar, and `regex:` is completed as you type.
+- **Pinned and recent files** (Tools menu). Pin results from the right-click menu or the selection bar; the last 30 files opened from Buster (main window or quick bar) are listed too. Open, show in Explorer, unpin or clear from one dialog. Recent files follow "Remember my searches" and are erased when it is turned off. Stored in `library.json` beside the settings; the page only ever names a list position, never a path.
+- **What fills the index** (Settings > Indexing): the folders that hold the most files, each with a one-click **Leave out**.
+
 ### Fixed
 - With an empty search and "hide hidden files" on, the exact result total still counted hidden files.
 

@@ -34,7 +34,10 @@ export type ViewProps = {
   rowAt: (i: number) => Row | undefined;
   ensure: (start: number, end: number) => void;
   sel: number;
-  onSelect: (i: number) => void;
+  /** Rows chosen with Ctrl or Shift click (always includes `sel`). */
+  picked: ReadonlySet<number>;
+  onSelect: (i: number, mods: { ctrl: boolean; shift: boolean }) => void;
+  onMenu: (i: number, x: number, y: number) => void;
   onOpen: (i: number) => void;
   onReveal: (i: number) => void;
   onCopy: (i: number) => void;
@@ -95,11 +98,12 @@ export function ListView(
             return (
               <div
                 key={it.key}
-                className={'row' + (it.index === p.sel ? ' selected' : '')}
+                className={'row' + (p.picked.has(it.index) ? ' selected' : '')}
                 style={{ transform: `translateY(${it.start}px)` }}
                 role="option"
-                aria-selected={it.index === p.sel}
-                onClick={() => p.onSelect(it.index)}
+                aria-selected={p.picked.has(it.index)}
+                onClick={(e) => p.onSelect(it.index, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey })}
+                onContextMenu={(e) => (e.preventDefault(), p.onMenu(it.index, e.clientX, e.clientY))}
                 onDoubleClick={() => p.onOpen(it.index)}
               >
                 {r ? (
@@ -183,12 +187,13 @@ export function GridView(p: ViewProps & { thumb: number }) {
               return (
                 <div
                   key={i}
-                  className={'tile' + (i === p.sel ? ' selected' : '')}
+                  className={'tile' + (p.picked.has(i) ? ' selected' : '')}
                   style={{ width: tile, height: rowH - GAP }}
                   role="option"
-                  aria-selected={i === p.sel}
+                  aria-selected={p.picked.has(i)}
                   title={r?.path}
-                  onClick={() => p.onSelect(i)}
+                  onClick={(e) => p.onSelect(i, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey })}
+                  onContextMenu={(e) => (e.preventDefault(), p.onMenu(i, e.clientX, e.clientY))}
                   onDoubleClick={() => p.onOpen(i)}
                 >
                   <div className="thumb" style={{ width: p.thumb, height: p.thumb }}>

@@ -1,7 +1,7 @@
 'use client';
 import {
   AppWindow, ArrowDown, ArrowUp, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Folder, FolderOpen, LayoutGrid, List,
-  PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files, ChevronDown, Check, ListFilter, SlidersHorizontal, Star,
+  PanelRight, Presentation, Search, Settings2, Tag, X, Copy, Files, ChevronDown, Check, ListFilter, SlidersHorizontal, Star, Download,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, KIND, on, PAGE, thumbUrl, type Row, type SearchArgs, type SearchReply, type SortKey, type Status, type VolumeInfo } from '../lib/api';
@@ -14,6 +14,9 @@ import { AboutDialog, FileTypesDialog, SettingsDialog, ShortcutsDialog, type Tab
 import { NoResults, type Relax } from './norecovery';
 import { DuplicatesView } from './duplicates';
 import { FacetBar } from './facets';
+import { ActivityDialog, CheckPathDialog } from './trust';
+import { LibraryDialog } from './library';
+import { PopMenu, type MenuItem } from './menus';
 import { QueryHints, useFolderNames, type SearchMemory } from './hints';
 import { KineticHeading } from './screens';
 import { SetupWizard } from './setup';
@@ -38,7 +41,7 @@ const MAX_THUMB = 320;
 const LIST_MAX = 40; // at or below this size the view is the details list, above it the thumbnail grid (like Explorer)
 const clamp = (n: number) => Math.max(MIN_THUMB, Math.min(MAX_THUMB, Math.round(n)));
 
-type Dialog = null | 'settings' | 'types' | 'about' | 'shortcuts' | 'setup';
+type Dialog = null | 'settings' | 'types' | 'about' | 'shortcuts' | 'setup' | 'check' | 'activity' | 'library';
 
 const SIZES: [string, string][] = [['any', 'Any size'], ['gt1m', 'Over 1 MB'], ['gt10m', 'Over 10 MB'], ['gt100m', 'Over 100 MB'], ['gt1g', 'Over 1 GB'], ['lt100k', 'Under 100 KB']];
 const DATES: [string, string][] = [['any', 'Any date'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['year', 'Last year'], ['old', 'Older than a year']];
@@ -101,6 +104,12 @@ export function SearchScreen({ status }: { status: Status }) {
   const [focused, setFocused] = useState(false);
   const [relax, setRelax] = useState<Relax[]>([]);
   const [facetsOpen, setFacetsOpen] = useState(false);
+  const [picked, setPicked] = useState<ReadonlySet<number>>(new Set());
+  const anchor = useRef(0);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [notice, setNotice] = useState('');
+  const [paused, setPausedState] = useState(false);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const histIdx = useRef(-1); // Alt+Up/Down walk through the history; -1 = the text being typed
   const draft = useRef('');
   const [settingsTab, setSettingsTab] = useState<Tab>('appearance');
@@ -155,6 +164,7 @@ export function SearchScreen({ status }: { status: Status }) {
       setTotal(r.complete ? r.known : (counts.current.get(r.seq) ?? null));
       if (live) return; // background refresh from the journal: keep selection, skip latency sampling
       setSel(-1);
+      setPicked(new Set());
       requestAnimationFrame(() =>
         requestAnimationFrame(() => {
           const a = samples.current;
@@ -196,7 +206,9 @@ export function SearchScreen({ status }: { status: Status }) {
       on.indexChanged(() => void rerun({}, true)),
       on.menu((id) => menuHandler.current(id)),
       on.runQuery((q) => queryHandler.current(q)),
+      on.paused(setPausedState),
     ];
+    void api.getPaused().then(setPausedState);
     // On start, list everything (name order) instead of an empty box. Listeners are registered first so the
     // exact total of this first search is not missed.
     void Promise.all(subs).then(() => void rerun());
@@ -407,6 +419,14 @@ export function SearchScreen({ status }: { status: Status }) {
       e.preventDefault();
       const n = Math.max(0, Math.min(count - 1, sel < 0 ? 0 : sel + d));
       setSel(n);
+      if (e.shiftKey) {
+        const s = new Set<number>();
+        for (let k = Math.min(anchor.current, n); k <= Math.max(anchor.current, n); k++) s.add(k);
+        setPicked(s);
+      } else {
+        setPicked(new Set([n]));
+        anchor.current = n;
+      }
       scrollFn.current(n);
     };
     if (e.key === 'ArrowDown') move(step);
@@ -426,7 +446,7 @@ export function SearchScreen({ status }: { status: Status }) {
     switch (id) {
       case 'open': return void (count > 0 && act('open', cur));
       case 'reveal': return void (count > 0 && act('reveal', cur));
-      case 'copy_path': return copy(cur);
+      case 'copy_path': return picked.size > 1 ? doCopy('paths') : copy(cur);
       case 'focus_search': return inputRef.current?.select();
       case 'clear_search': return onQuery('');
       case 'view_details': return zoom(() => 20);
@@ -448,6 +468,10 @@ export function SearchScreen({ status }: { status: Status }) {
       case 'setup': return setDialog('setup');
       case 'shortcuts': return setDialog('shortcuts');
       case 'about': return setDialog('about');
+      case 'check_path': return setDialog('check');
+      case 'activity': return setDialog('activity');
+      case 'library': return setDialog('library');
+      case 'pause': return void api.setPaused(!paused);
     }
   };
 
@@ -461,13 +485,102 @@ export function SearchScreen({ status }: { status: Status }) {
   }, [status, vols]);
   const selRow = sel >= 0 ? rowAt(sel) : undefined;
 
+  const notify = (text: string) => {
+    setNotice(text);
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(''), 3500);
+  };
+  /** Rows an action applies to: the chosen ones, else the one under the cursor. */
+  const targets = () => (picked.size ? [...picked] : sel >= 0 ? [sel] : []);
+  const doCopy = (kind: 'files' | 'paths' | 'names') => {
+    const pos = targets();
+    if (!pos.length) return;
+    remember();
+    const what = { files: 'file', paths: 'path', names: 'name' }[kind];
+    api
+      .copySelection(seqRef.current, pos, kind)
+      .then((n) => notify(`Copied ${formatInt(n)} ${what}${n === 1 ? '' : 's'}${kind === 'files' ? '. Paste them in Explorer, a mail or a chat.' : ''}`))
+      .catch((e) => notify(String(e) === 'stale' ? 'Search again, then copy.' : String(e)));
+  };
+  const doPin = (pos = targets()) => {
+    if (!pos.length) return;
+    api
+      .pinSelection(seqRef.current, pos)
+      .then((n) => notify(n === 0 ? 'Already pinned.' : `Pinned ${formatInt(n)} ${n === 1 ? 'item' : 'items'}. Find ${n === 1 ? 'it' : 'them'} under Tools, Pinned and recent files.`))
+      .catch((e) => notify(String(e) === 'stale' ? 'Search again, then pin.' : String(e)));
+  };
+  const doExport = (format: 'paths' | 'csv', target: 'clipboard' | 'file') => {
+    api
+      .exportResults(seqRef.current, format, target)
+      .then((r) => {
+        if (target === 'file' && !r.file) return; // the save dialog was cancelled
+        const what = format === 'csv' ? 'results' : 'paths';
+        notify(`${target === 'file' ? 'Saved' : 'Copied'} ${formatInt(r.count)} ${what}${r.truncated ? ' (the limit is 200,000)' : ''}${r.file ? ` to ${r.file}` : ''}`);
+      })
+      .catch((e) => notify(String(e)));
+  };
+  /** Click, Ctrl+click (add or remove) and Shift+click (range) on a row. */
+  function choose(i: number, m: { ctrl: boolean; shift: boolean }) {
+    if (m.shift && sel >= 0) {
+      const s = new Set<number>(m.ctrl ? picked : []);
+      for (let k = Math.min(anchor.current, i); k <= Math.max(anchor.current, i); k++) s.add(k);
+      setPicked(s);
+    } else if (m.ctrl) {
+      const s = new Set(picked.size ? picked : sel >= 0 ? [sel] : []);
+      if (s.has(i)) s.delete(i);
+      else s.add(i);
+      setPicked(s);
+      anchor.current = i;
+    } else {
+      setPicked(new Set([i]));
+      anchor.current = i;
+    }
+    setSel(i);
+  }
+  function openMenu(i: number, x: number, y: number) {
+    const inSet = picked.has(i);
+    const chosen = inSet ? picked : new Set([i]);
+    if (!inSet) {
+      setPicked(chosen);
+      setSel(i);
+      anchor.current = i;
+    }
+    const n = chosen.size;
+    const one = n === 1;
+    const copyKind = (kind: 'files' | 'paths' | 'names') => () => {
+      if (!inSet) setPicked(new Set([i]));
+      remember();
+      api
+        .copySelection(seqRef.current, [...chosen], kind)
+        .then((c) => notify(`Copied ${formatInt(c)} ${{ files: 'file', paths: 'path', names: 'name' }[kind]}${c === 1 ? '' : 's'}`))
+        .catch((e) => notify(String(e)));
+    };
+    setMenu({
+      x,
+      y,
+      items: [
+        { label: 'Open', hint: 'Enter', disabled: !one, onClick: () => act('open', i) },
+        { label: 'Show in Explorer', hint: 'Ctrl+Enter', disabled: !one, onClick: () => act('reveal', i) },
+        'sep',
+        { label: one ? 'Copy file' : `Copy ${n} files`, onClick: copyKind('files') },
+        { label: one ? 'Copy path' : `Copy ${n} paths`, hint: 'Ctrl+Shift+C', onClick: copyKind('paths') },
+        { label: one ? 'Copy name' : `Copy ${n} names`, onClick: copyKind('names') },
+        'sep',
+        { label: one ? 'Pin' : `Pin ${n} items`, onClick: () => doPin([...chosen]) },
+        ...(n > 1 ? (['sep', { label: 'Clear selection', onClick: () => setPicked(new Set([i])) }] as MenuItem[]) : []),
+      ],
+    });
+  }
+
   const viewProps = {
     count,
     seq: reply?.seq ?? 0,
     rowAt,
     ensure,
     sel,
-    onSelect: setSel,
+    picked: picked.size ? picked : sel >= 0 ? new Set([sel]) : picked,
+    onSelect: choose,
+    onMenu: openMenu,
     onOpen: (i: number) => act('open', i),
     onReveal: (i: number) => act('reveal', i),
     onCopy: copy,
@@ -591,6 +704,28 @@ export function SearchScreen({ status }: { status: Status }) {
           <button className="iconbtn" title={desc ? 'Descending' : 'Ascending'} onClick={() => setSort(sort, !desc)} disabled={sort === 'none' || sort === 'relevance'}>
             {desc ? <ArrowDown size={16} /> : <ArrowUp size={16} />}
           </button>
+          <button
+            className="iconbtn"
+            title="Export these results"
+            aria-label="Export"
+            disabled={count === 0}
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setMenu({
+                x: r.left - 160,
+                y: r.bottom + 4,
+                items: [
+                  { label: 'Copy all paths', onClick: () => doExport('paths', 'clipboard') },
+                  { label: 'Copy as CSV', onClick: () => doExport('csv', 'clipboard') },
+                  'sep',
+                  { label: 'Save paths as text…', onClick: () => doExport('paths', 'file') },
+                  { label: 'Save as CSV…', onClick: () => doExport('csv', 'file') },
+                ],
+              });
+            }}
+          >
+            <Download size={16} />
+          </button>
           <button className={'iconbtn' + (facetsOpen ? ' on' : '')} title="Narrow by folder, type and year" aria-label="Narrow" onClick={() => setFacetsOpen((o) => !o)}>
             <SlidersHorizontal size={16} />
           </button>
@@ -619,6 +754,26 @@ export function SearchScreen({ status }: { status: Status }) {
 
       <div className="main">
         {busy && <div className="banner">Re-indexing your drives. Results may be briefly out of date.</div>}
+        {picked.size > 1 && (
+          <div className="selbar" role="toolbar" aria-label="Selected results">
+            <b>{formatInt(picked.size)} selected</b>
+            <button className="btn small ghost" onClick={() => doCopy('files')}>
+              Copy files
+            </button>
+            <button className="btn small ghost" onClick={() => doCopy('paths')}>
+              Copy paths
+            </button>
+            <button className="btn small ghost" onClick={() => doCopy('names')}>
+              Copy names
+            </button>
+            <button className="btn small ghost" onClick={() => doPin()}>
+              Pin
+            </button>
+            <button className="link" onClick={() => setPicked(new Set(sel >= 0 ? [sel] : []))}>
+              Clear
+            </button>
+          </div>
+        )}
         {facetsOpen && <FacetBar args={argsFor(latest.current)} seq={reply?.seq ?? 0} onAdd={addToken} />}
         <div className="body">
           <div className="panel" ref={panelRef} style={{ ['--cols' as string]: colTemplate }}>
@@ -635,6 +790,7 @@ export function SearchScreen({ status }: { status: Status }) {
                 filtered={filters.length > 0 || sizeF !== 'any' || dateF !== 'any' || parsed.chips.length > 0}
                 relax={relax}
                 skipped={skipped}
+                problem={reply.problem}
                 onRules={() => (setSettingsTab('indexing'), setDialog('settings'))}
               />
             ) : grid ? (
@@ -682,6 +838,14 @@ export function SearchScreen({ status }: { status: Status }) {
         <span>
           <span className={'dot' + (busy ? ' busy' : '')} />
           {busy ? 'Re-indexing…' : summary}
+          {paused && (
+            <>
+              {' · '}
+              <button className="link pausechip" onClick={() => void api.setPaused(false)} title="New and renamed files are not picked up while paused. Click to resume.">
+                Updates paused. Resume
+              </button>
+            </>
+          )}
           {!busy && skipped.length > 0 && (
             <>
               {' · '}
@@ -691,6 +855,11 @@ export function SearchScreen({ status }: { status: Status }) {
             </>
           )}
         </span>
+        {notice && (
+          <span className="notice" role="status">
+            {notice}
+          </span>
+        )}
         {reply && (
           <span>
             {total === null && !reply.complete ? `${formatInt(reply.known)}+ results` : `${formatInt(total ?? reply.known)} results`} · {reply.elapsedMs.toFixed(1)} ms
@@ -704,6 +873,7 @@ export function SearchScreen({ status }: { status: Status }) {
         )}
       </div>
 
+      {menu && <PopMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
       {dialog === 'settings' && <SettingsDialog initial={settingsTab} onClose={() => (setDialog(null), setSettingsTab('appearance'))} onTypes={() => setDialog('types')} onSetup={() => setDialog('setup')} />}
       {dialog === 'setup' && (
         <div className="scrim">
@@ -724,6 +894,9 @@ export function SearchScreen({ status }: { status: Status }) {
           onShow={(ext) => changeFilters([...filters.filter((f) => !f.startsWith('x:')), `x:${ext}`])}
         />
       )}
+      {dialog === 'check' && <CheckPathDialog onClose={() => setDialog(null)} onRules={() => (setSettingsTab('indexing'), setDialog('settings'))} />}
+      {dialog === 'library' && <LibraryDialog onClose={() => setDialog(null)} remember={settings.general.rememberSearches} />}
+      {dialog === 'activity' && <ActivityDialog onClose={() => setDialog(null)} paused={paused} onPause={(p) => void api.setPaused(p)} />}
       {dialog === 'about' && <AboutDialog onClose={() => setDialog(null)} />}
       {dialog === 'shortcuts' && <ShortcutsDialog onClose={() => setDialog(null)} />}
     </div>

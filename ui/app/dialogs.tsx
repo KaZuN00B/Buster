@@ -5,7 +5,7 @@ import { api, on, type AppInfo, type ExtStat, type SettingsInfo, type VolumeInfo
 import { formatInt, formatSize } from '../lib/format';
 import { useSettings, type CustomType } from '../lib/settings';
 import { Row } from './controls';
-import { AppearancePanel, DrivesPanel, GeneralPanel, IndexingPanel, ViewPanel } from './prefs';
+import { AppearancePanel, DrivesPanel, GeneralPanel, IndexingPanel, ViewPanel, WeightMap } from './prefs';
 
 export const BUILTIN_FILTERS = [
   ['folders', 'Folders'],
@@ -143,6 +143,7 @@ export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearanc
       {tab === 'indexing' && (
         <>
           <IndexingPanel value={idraft} onChange={setIdraft} />
+          <WeightMap excluded={idraft.exclude} onExclude={(p) => setIdraft({ ...idraft, exclude: [...idraft.exclude, p] })} />
           <div className="applybar">
             <span className="shint">{idirty ? (noFolders ? 'Add at least one folder, or choose Everything.' : 'Buster re-indexes after you apply.') : 'These rules are in use.'}</span>
             <button className="btn small ghost" disabled={!idirty} onClick={() => setIdraft(s.indexing)}>

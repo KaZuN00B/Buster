@@ -79,6 +79,10 @@ Same throwaway portable copy as above, plus a build whose WebView2 has a debug p
 5. `Buster.exe --query text` from a second process shows the bar with that text in the running copy and exits.
 6. Idle clean-up: start the copy with the environment variable `BUSTER_QUICK_IDLE_SECS=16` (default 600), open and close the bar, wait; its window disappears, and the next press creates it again and it works.
 
+## Testing selection, export and the trust tools
+
+On the same debug build: search for three seeded files and call `copy_selection` (`files`, `paths`, `names`) and `export_results` (`paths`, `csv`, `clipboard`) from the page, then read the clipboard with `Get-Clipboard -Format FileDropList` and `Get-Clipboard -Raw` (back up your own clipboard text first and restore it afterwards; ask for a fresh search id before each call, because the open window re-runs its own search when the index changes). Call `explain_path` for an indexed file, a missing file, a non-path and an absent drive; turn on `set_paused`, create a file, check it is not found, resume and check it appears; check `activity_log` has the scan, pause and resume; check `folder_weights` returns real folders; turn on the developer-folder rule and check `explain_path` names `node_modules`. The save dialog is not automated: click Export > Save as CSV once by hand.
+
 ## Browser tests of the UI
 
 The checks that matter are written as small scripts against the mock backend: typed filters and chips, completions, the quick bar's keys, saved and recent searches, Alt+Up/Down, the Narrow bar, and the "nothing matches" suggestions. Real-app scripts then repeat the important ones against the real index (a unique name for every test file, because your own disk has files named almost anything).
@@ -106,3 +110,15 @@ The mock backend serves a fake 200,000-file index, fake duplicate groups and an 
 ## Screenshots and logs
 
 Never publish screenshots or logs that contain real file names or paths. Use generated sample files, or the mock backend.
+
+## Testing search operators
+
+- `cargo test -p buster-core` covers `!`, `|`, `*`, `?`, `regex:` and their combinations (`patterns_alternatives_not_and_regex`), including a two-byte character under `?`, a broken expression, and the quote rule for a literal `!`.
+- `npm test` covers the highlight words and the `regex:` completion; the mock backend understands the same operators, so the "Cannot search for that" message can be checked in a browser.
+- On a real index (1.5 M records) the worst cases, where every record is looked at (a pattern, a regex or a negation that matches nothing), answer in 15 to 50 ms.
+
+## Testing pinned and recent files
+
+- `cargo test -p buster-app` covers de-duplication, the 100 and 30 caps, move-to-front, and cleaning a hand-edited `library.json`.
+- The mock backend serves a pinned and a recent list, so the dialog, the Pin menu item and the selection-bar button can be driven in a browser.
+- On the real app: pin from a search, list, refuse a stale search id, an out-of-range index, an unknown list and an unknown action, open (a real Notepad window opens; close it), a deleted file shown as missing, restart persistence, "Remember my searches" off erasing recent while pins stay. Opening a file starts its default program, so run that step by hand-watching the screen.

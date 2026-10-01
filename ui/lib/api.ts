@@ -15,7 +15,7 @@ export type Status =
 
 export type Row = { name: string; path: string; size: number; modified: number; isDir: boolean; kind: number };
 export type SortKey = 'none' | 'name' | 'path' | 'size' | 'modified' | 'relevance';
-export type SearchReply = { seq: number; rows: Row[]; known: number; complete: boolean; elapsedMs: number };
+export type SearchReply = { seq: number; rows: Row[]; known: number; complete: boolean; elapsedMs: number; problem?: string | null };
 export type AppInfo = { name: string; version: string; elevated: boolean };
 /** Everything that restricts a search besides its text. Attribute fields are raw file attribute bits. */
 export type SearchFilters = {
@@ -34,6 +34,7 @@ export type SearchFilters = {
   hideHidden?: boolean;
 };
 export type SearchArgs = SearchFilters & { query: string; sort: SortKey; desc: boolean };
+export type ExportReply = { count: number; truncated: boolean; file: string | null };
 export type QuickReply = { seq: number; rows: Row[]; known: number; complete: boolean };
 /** Where the matches of a search are: biggest folders (full path, count), kinds (see KIND) and years of the last change. */
 export type FacetsReply = { total: number; folders: [string, number][]; kinds: [number, number][]; years: [number, number][] };
@@ -42,6 +43,10 @@ export type DupGroup = { name: string; wasted: number; files: DupFile[] };
 export type DupReply = { seq: number; groups: DupGroup[]; totalGroups: number; totalFiles: number; totalWasted: number; elapsedMs: number };
 export type TrashReply = { trashed: number; freed: number; failed: { group: number; file: number; error: string }[] };
 export type VerifyReply = { hashes: (string | null)[]; identical: boolean };
+export type Explain = { state: 'indexed' | 'skipped' | 'missing' | 'pending' | 'unknown' | 'invalid'; message: string };
+export type LogEntry = { atMs: number; text: string };
+export type LibItem = { name: string; path: string; isDir: boolean; exists: boolean };
+export type Library = { pinned: LibItem[]; recent: LibItem[] };
 export type ExtStat = { ext: string; count: number; bytes: number };
 export type SettingsInfo = { path: string; portable: boolean; cache: string };
 export type VolumeInfo = {
@@ -83,6 +88,10 @@ const real = {
   search: (a: SearchArgs) => invoke<SearchReply>('search', { query: a.query, filters: wire(a), sort: a.sort, desc: a.desc, limit: PAGE }),
   /** How many files each query would match, without changing the current search. */
   probe: (variants: { query: string; filters: SearchFilters }[]) => invoke<number[]>('probe', { variants: variants.map((v) => ({ query: v.query, filters: wire(v.filters) })) }),
+  /** Copy chosen rows of the current search: the files themselves, their paths or their names. */
+  copySelection: (seq: number, positions: number[], kind: 'files' | 'paths' | 'names') => invoke<number>('copy_selection', { seq, positions, kind }),
+  /** Every result (up to 200,000) as paths or CSV, to the clipboard or to a file chosen in a save dialog. */
+  exportResults: (seq: number, format: 'paths' | 'csv', target: 'clipboard' | 'file') => invoke<ExportReply>('export_results', { seq, format, target }),
   facets: (query: string, f: SearchFilters) => invoke<FacetsReply>('facets', { query, filters: wire(f) }),
   quickSearch: (query: string, f: SearchFilters) => invoke<QuickReply>('quick_search', { query, filters: wire(f) }),
   quickAct: (seq: number, pos: number, action: 'open' | 'reveal') => invoke<void>('quick_act', { seq, pos, action }),
@@ -112,6 +121,18 @@ const real = {
   settingsInfo: () => invoke<SettingsInfo>('settings_info'),
   openSettingsFolder: () => invoke<void>('open_settings_folder'),
   reindex: () => invoke<void>('reindex'),
+  /** Why a path is or is not found. */
+  explainPath: (path: string) => invoke<Explain>('explain_path', { path }),
+  activityLog: () => invoke<LogEntry[]>('activity_log'),
+  pinSelection: (seq: number, positions: number[]) => invoke<number>('pin_selection', { seq, positions }),
+  libraryList: () => invoke<Library>('library_list'),
+  libraryOpen: (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => invoke<void>('library_open', { kind, index, action }),
+  libraryUnpin: (index: number) => invoke<void>('library_unpin', { index }),
+  libraryClearRecent: () => invoke<void>('library_clear_recent'),
+  /** The folders that hold the most indexed files: [path, count]. */
+  folderWeights: () => invoke<[string, number][]>('folder_weights'),
+  getPaused: () => invoke<boolean>('get_paused'),
+  setPaused: (paused: boolean) => invoke<void>('set_paused', { paused }),
   openLink: (id: 'docs' | 'issue' | 'releases') => invoke<void>('open_link', { id }),
 };
 
@@ -127,6 +148,7 @@ export const on = MOCK
       volumes: (f: (v: VolumeInfo[]) => void): Promise<UnlistenFn> => listen<VolumeInfo[]>('volumes-changed', (e) => f(e.payload)),
       menu: (f: (id: string) => void): Promise<UnlistenFn> => listen<string>('menu', (e) => f(e.payload)),
       settings: (f: (s: Settings) => void): Promise<UnlistenFn> => listen<Settings>('settings-changed', (e) => f(e.payload)),
+      paused: (f: (p: boolean) => void): Promise<UnlistenFn> => listen<boolean>('paused', (e) => f(e.payload)),
       /** The quick search bar was shown (again). */
       quickShow: (f: () => void): Promise<UnlistenFn> => listen('quick-show', () => f()),
       /** The quick bar asked the main window to continue with this query. */

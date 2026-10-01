@@ -48,6 +48,50 @@ impl ScopeRules {
         v
     }
 
+    /// Why these rules keep `path` out of the index, in words; None when they allow it. `is_dir` says whether the
+    /// last part of the path is a folder (a skipped name only skips folders).
+    pub fn why_skipped(&self, path: &str, is_dir: bool) -> Option<String> {
+        let p = norm_path(path);
+        let under = |root: &[u8]| {
+            p == root || (p.len() > root.len() && p.starts_with(root) && p[root.len()] == b'\\')
+        };
+        if let Some(e) = self.exclude.iter().find(|e| under(&norm_path(e))) {
+            return Some(format!("it is inside the folder you excluded, {e}"));
+        }
+        let parts: Vec<&[u8]> = p.split(|&c| c == b'\\').collect(); // drive, folder, folder, ..., item
+        for (i, part) in parts.iter().enumerate().skip(1) {
+            let is_folder = i + 1 < parts.len() || is_dir;
+            if !is_folder {
+                continue;
+            }
+            if let Some(n) = self.skip_names.iter().find(|n| fold(n).as_slice() == *part) {
+                return Some(format!("a folder named {n} is skipped by your rules"));
+            }
+            if i == 1 {
+                if let Some(n) = self
+                    .skip_root_names
+                    .iter()
+                    .find(|n| fold(n).as_slice() == *part)
+                {
+                    return Some(format!(
+                        "{n} at the top of a drive is skipped by your rules"
+                    ));
+                }
+            }
+        }
+        if !self.include.is_empty()
+            && !self.include.iter().any(|i| under(&norm_path(i)))
+            && !(is_dir
+                && self.include.iter().any(|i| {
+                    let r = norm_path(i);
+                    r.len() > p.len() && r.starts_with(&p) && r[p.len()] == b'\\'
+                }))
+        {
+            return Some("it is not inside any of the folders you chose to index".into());
+        }
+        None
+    }
+
     /// Stable hash used to tell whether a saved index was built with the same rules.
     pub fn fingerprint(&self) -> u64 {
         let mut parts: Vec<Vec<u8>> = Vec::new();
@@ -541,5 +585,54 @@ mod tests {
         assert_eq!(back.excluded, st.excluded);
         assert!(back.excluded.contains(&scope_key(b'C', 14)));
         assert!(ScopeState::read_from(&rules, &mut &bytes[..5]).is_err());
+    }
+
+    #[test]
+    fn why_skipped_explains_each_rule() {
+        let r = ScopeRules {
+            include: vec![],
+            exclude: vec!["D:\\Archive".into()],
+            skip_names: vec!["node_modules".into()],
+            skip_root_names: vec!["Windows".into()],
+        };
+        assert!(r
+            .why_skipped("D:\\Archive\\old\\a.txt", false)
+            .unwrap()
+            .contains("excluded"));
+        assert!(r.why_skipped("d:\\archive", true).is_some());
+        assert!(r
+            .why_skipped("C:\\p\\node_modules\\x\\y.js", false)
+            .unwrap()
+            .contains("node_modules"));
+        assert!(
+            r.why_skipped("C:\\p\\node_modules", true).is_some(),
+            "the folder itself"
+        );
+        assert!(
+            r.why_skipped("C:\\p\\node_modules", false).is_none(),
+            "a file with that name is not skipped"
+        );
+        assert!(r
+            .why_skipped("C:\\Windows\\notepad.exe", false)
+            .unwrap()
+            .contains("top of a drive"));
+        assert!(
+            r.why_skipped("C:\\Users\\Windows\\a.txt", false).is_none(),
+            "only directly under the root"
+        );
+        assert!(r.why_skipped("C:\\Users\\me\\a.txt", false).is_none());
+        let only = ScopeRules {
+            include: vec!["D:\\Work".into()],
+            ..Default::default()
+        };
+        assert!(only.why_skipped("D:\\Work\\a.txt", false).is_none());
+        assert!(only
+            .why_skipped("D:\\Other\\a.txt", false)
+            .unwrap()
+            .contains("not inside"));
+        assert!(
+            only.why_skipped("D:\\", true).is_none(),
+            "a folder on the way to an included folder is kept"
+        );
     }
 }

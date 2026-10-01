@@ -43,11 +43,11 @@ export function splitTokens(input: string): string[] {
   return out;
 }
 
-/** The words of the search text that match file names (path terms and quotes removed), for highlighting. */
+/** The words of the search text that match file names, for highlighting: no path, `!not` or `regex:` terms, no quotes, and `a|b` or a pattern cut into its plain pieces. */
 export function nameTerms(text: string): string[] {
   return splitTokens(text)
-    .filter((t) => !/[\\/]/.test(t))
-    .map((t) => t.replace(/"/g, ''))
+    .filter((t) => !/[\\/]/.test(t) && !t.startsWith('!') && !/^regex:/i.test(t))
+    .flatMap((t) => t.replace(/"/g, '').split(/[|*?]/))
     .filter(Boolean);
 }
 
@@ -289,6 +289,8 @@ export const EXAMPLES: [string, string][] = [
   ['in:downloads', 'inside a folder named downloads'],
   ['created:2025', 'created in 2025'],
   ['is:hidden', 'hidden files'],
+  ['*.pdf|*.docx', 'either pattern, whole name'],
+  ['report !draft', 'leave out a word'],
 ];
 
 const KEY_HINTS: [string, string][] = [
@@ -299,6 +301,7 @@ const KEY_HINTS: [string, string][] = [
   ['created:', 'created: today, 7d, >1y, 2025'],
   ['in:', 'inside a folder with this name'],
   ['is:', 'hidden, readonly, cloud, folder ...'],
+  ['regex:', 'regular expression on the name'],
 ];
 
 const VALUES: Record<string, [string, string][]> = {

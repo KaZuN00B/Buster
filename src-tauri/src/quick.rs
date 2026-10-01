@@ -249,6 +249,9 @@ pub fn quick_act(
         _ => return Err("unknown action".into()),
     };
     cmd.spawn().map_err(|e| e.to_string())?;
+    if action == "open" {
+        crate::library::note_opened(&state, &path);
+    }
     hide(&app);
     Ok(())
 }

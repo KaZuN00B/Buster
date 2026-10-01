@@ -1,5 +1,5 @@
 // Browser-only test backend: `next dev` then open /?mock. Not used inside the Tauri app (MOCK is false there).
-import type { DriveInfo, FacetsReply, QuickReply, SearchFilters, VolumeInfo, DupReply, ExtStat, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
+import type { DriveInfo, ExportReply, FacetsReply, QuickReply, SearchFilters, VolumeInfo, DupReply, ExtStat, Explain, LogEntry, Library, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 
 export const MOCK = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(window.location.search).has('mock');
@@ -32,6 +32,14 @@ const MOCK_VOLUMES: VolumeInfo[] = [
 let seq = 0;
 let dupSeq = 1000;
 let quickPending: string | null = null;
+const mockLib: Library = {
+  pinned: [{ name: 'budget.xlsx', path: 'C:\\Users\\Demo\\budget.xlsx', isDir: false, exists: true }],
+  recent: [
+    { name: 'notes.txt', path: 'C:\\Users\\Demo\\notes.txt', isDir: false, exists: true },
+    { name: 'gone.doc', path: 'C:\\Users\\Demo\\gone.doc', isDir: false, exists: false },
+  ],
+};
+let mockPaused = false;
 const quickLog: { what: string; data: unknown }[] = [];
 function record(what: string, data: unknown) {
   quickLog.push({ what, data });
@@ -67,7 +75,24 @@ export const mock = {
       if (hotkey === 'Win+Shift+F') throw 'Another program already uses this shortcut';
     },
     search: async ({ query, kinds, exts, sort, desc, minSize, maxSize, afterMs, beforeMs }: SearchArgs): Promise<SearchReply> => {
-      const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+      let problem: string | undefined;
+      // `!word`, `a|b`, `*` and `?` patterns, `regex:` (as the real search reads them, roughly)
+      const terms = query.split(/\s+/).filter(Boolean).map((w): ((n: string) => boolean) => {
+        const neg = w.startsWith('!');
+        const x = w.replace(/^!/, '').toLowerCase();
+        const glob = (a: string) => new RegExp('^' + a.replace(/[.+^$(){}[\]]/g, (c) => '\\' + c).replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
+        let hit = (n: string) => x.split('|').some((a) => (/[*?]/.test(a) ? glob(a).test(n) : n.includes(a)));
+        if (x.startsWith('regex:')) {
+          try {
+            const re = new RegExp(x.slice(6), 'i');
+            hit = (n) => re.test(n);
+          } catch (e) {
+            problem = `regex: ${(e as Error).message}`;
+            hit = () => false;
+          }
+        }
+        return neg ? (n) => !hit(n) : hit;
+      });
       const t = performance.now();
       const ids: number[] = [];
       for (let i = 0; i < N; i++) {
@@ -78,7 +103,7 @@ export const mock = {
         if (afterMs !== undefined && r.modified < afterMs) continue;
         if (beforeMs !== undefined && r.modified > beforeMs) continue;
         const n = r.name.toLowerCase();
-        if (terms.every((x) => n.includes(x))) ids.push(i);
+        if (terms.every((f) => f(n))) ids.push(i);
       }
       if (sort === 'name') ids.sort((a, b) => rowAt(a).name.localeCompare(rowAt(b).name));
       if (sort === 'size') ids.sort((a, b) => rowAt(a).size - rowAt(b).size);
@@ -88,7 +113,7 @@ export const mock = {
       seq++;
       const s = seq;
       setTimeout(() => listeners.count.forEach((f) => f({ seq: s, total: ids.length })), 30);
-      return { seq, rows: ids.slice(0, 100).map(rowAt), known: Math.min(ids.length, 100), complete: ids.length <= 100, elapsedMs: performance.now() - t };
+      return { seq, rows: ids.slice(0, 100).map(rowAt), known: Math.min(ids.length, 100), complete: ids.length <= 100, elapsedMs: performance.now() - t, problem };
     },
     page: async (s: number, offset: number): Promise<Row[]> => {
       if (s !== seq) throw 'stale';
@@ -122,6 +147,52 @@ export const mock = {
     settingsInfo: async (): Promise<SettingsInfo> => ({ path: 'C:\\Users\\Demo\\AppData\\Roaming\\Buster\\settings.json', portable: false, cache: 'C:\\Users\\Demo\\AppData\\Local\\Buster\\index.bin' }),
     openSettingsFolder: async () => {},
     reindex: async () => {},
+    explainPath: async (path: string): Promise<Explain> => {
+      record('explain', { path });
+      if (!/^[a-z]:/i.test(path.trim())) return { state: 'invalid', message: 'Type a full path, such as C:\\Users\\me\\notes.txt.' };
+      if (/node_modules/i.test(path)) return { state: 'skipped', message: 'Not indexed: a folder named node_modules is skipped by your rules. Change this in Settings, Indexing.' };
+      if (/report/i.test(path)) return { state: 'indexed', message: 'It is in the index. If a search does not show it, a filter or the Hide hidden setting is hiding it.' };
+      return { state: 'missing', message: 'There is no such file or folder on the disk.' };
+    },
+    pinSelection: async (seq: number, positions: number[]) => {
+      record('pin', { seq, positions });
+      let added = 0;
+      for (const p of positions) {
+        const r = rowAt(current[p]);
+        if (r && !mockLib.pinned.some((x) => x.path === r.path)) (mockLib.pinned.push({ name: r.name, path: r.path, isDir: r.isDir, exists: true }), added++);
+      }
+      return added;
+    },
+    libraryList: async (): Promise<Library> => structuredClone(mockLib),
+    libraryOpen: async (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => {
+      record('libopen', { kind, index, action });
+      if (!mockLib[kind][index]?.exists) throw 'That file no longer exists';
+    },
+    libraryUnpin: async (index: number) => {
+      record('unpin', { index });
+      mockLib.pinned.splice(index, 1);
+    },
+    libraryClearRecent: async () => {
+      record('clearrecent', {});
+      mockLib.recent = [];
+    },
+    activityLog: async (): Promise<LogEntry[]> => [
+      { atMs: Date.now() - 600_000, text: 'Loaded the saved index: 1,204,331 files in 0.4 s' },
+      { atMs: Date.now() - 590_000, text: 'Scanning drive E:' },
+      { atMs: Date.now() - 560_000, text: 'Drive E: scanned, 88,120 files' },
+      { atMs: Date.now() - 30_000, text: 'Saved the index' },
+    ],
+    folderWeights: async (): Promise<[string, number][]> => [
+      ['C:\\Users\\Demo\\AppData', 410_000],
+      ['C:\\Users\\Demo\\projects\\web\\node_modules', 182_000],
+      ['C:\\Windows\\WinSxS', 96_000],
+      ['D:\\Photos', 41_000],
+    ],
+    getPaused: async () => mockPaused,
+    setPaused: async (p: boolean) => {
+      mockPaused = p;
+      record('paused', { p });
+    },
     openLink: async () => {},
     findDuplicates: async (bySize: boolean): Promise<DupReply> => {
       const groups = Array.from({ length: 40 }, (_, g) => {
@@ -162,6 +233,14 @@ export const mock = {
       for (const v of variants) out.push((await mock.api.search({ ...v.filters, query: v.query, sort: 'none', desc: false })).known);
       [current, seq] = keep as [number[], number];
       return out;
+    },
+    copySelection: async (seq: number, positions: number[], kind: string) => {
+      record('copy', { seq, positions, kind });
+      return positions.length;
+    },
+    exportResults: async (seq: number, format: string, target: string): Promise<ExportReply> => {
+      record('export', { seq, format, target });
+      return { count: 200_000, truncated: true, file: target === 'file' ? 'C:\\Users\\Demo\\Buster results.csv' : null };
     },
     quickAct: async (seq: number, pos: number, action: string) => void record('act', { seq, pos, action }),
     quickTake: async () => {
@@ -211,6 +290,10 @@ export const mock = {
       return () => {};
     },
     settings: async (f: (s: Settings) => void) => {
+      void f;
+      return () => {};
+    },
+    paused: async (f: (p: boolean) => void) => {
       void f;
       return () => {};
     },

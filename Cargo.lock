@@ -365,6 +365,7 @@ dependencies = [
  "bytemuck",
  "memchr",
  "rayon",
+ "regex",
 ]
 
 [[package]]

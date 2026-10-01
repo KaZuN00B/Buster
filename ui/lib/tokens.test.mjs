@@ -1,7 +1,7 @@
 // Run with: node --experimental-strip-types --test lib/tokens.test.mjs (Node 22.6 or newer)
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySuggestion, fullQuery, parseTokens, removeToken, splitTokens, suggest } from './tokens.ts';
+import { applySuggestion, fullQuery, nameTerms, parseTokens, removeToken, splitTokens, suggest } from './tokens.ts';
 
 // fixed clock: Wed 2026-10-14 15:30 local
 const now = new Date(2026, 9, 14, 15, 30, 0).getTime();
@@ -97,7 +97,17 @@ ok('removing a chip', () => {
   assert.equal(removeToken('"a b" kind:pdf', 0), 'kind:pdf');
 });
 
+ok('highlight words skip what is not a match word', () => {
+  assert.deepEqual(nameTerms(String.raw`report !draft regex:^a \src\ "my file"`), ['report', 'my file']);
+  assert.deepEqual(nameTerms('*.pdf|notes? "!x"'), ['.pdf', 'notes', '!x']);
+  const p = parseTokens('report !draft regex:^a|b *.pdf|*.doc !is:hidden', false, now);
+  assert.equal(p.text, 'report !draft regex:^a|b *.pdf|*.doc', 'the backend reads these');
+  assert.equal(p.bad.length, 0);
+  assert.equal(p.attrNone, 2);
+});
+
 ok('suggestions', () => {
+  assert.deepEqual(suggest('rege').map((s) => s.insert), ['regex:']);
   assert.deepEqual(suggest('ki').map((s) => s.insert), ['kind:']);
   assert.deepEqual(suggest('report si').map((s) => s.insert), ['size:']);
   assert.deepEqual(suggest('kind:p').map((s) => s.insert), ['kind:photos ', 'kind:pdf ', 'kind:ppt ']);
