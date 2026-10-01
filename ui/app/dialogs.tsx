@@ -21,7 +21,7 @@ export const BUILTIN_FILTERS = [
   ['apps', 'Apps'],
 ] as const;
 
-export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+export function Modal({ title, onClose, children, wide, tall }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean; tall?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose; // parents pass a fresh closure every render; never re-run the effect (it would steal focus)
@@ -33,7 +33,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   }, []);
   return (
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={'modal glass' + (wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1}>
+      <div className={'modal glass' + (wide ? ' wide' : '') + (tall ? ' tall' : '')} role="dialog" aria-modal="true" aria-label={title} ref={ref} tabIndex={-1}>
         <div className="mhead">
           <h2>{title}</h2>
           <button className="iconbtn" onClick={onClose} aria-label="Close">
@@ -71,7 +71,7 @@ export function SettingsDialog({ onClose, onTypes, onSetup, initial = 'appearanc
   const addAction = () => update((c) => ({ actions: [...c.actions, { id: `a${Date.now().toString(36)}`, name: 'My action', program: '', args: '{path}' }] }));
 
   return (
-    <Modal title="Settings" onClose={onClose} wide>
+    <Modal title="Settings" onClose={onClose} wide tall>
       <div className="tabs" role="tablist">
         {(
           [

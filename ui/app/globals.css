@@ -660,6 +660,20 @@ button {
 .modal.wide {
   width: min(720px, 100%);
 }
+/* a dialog with tabs keeps one size on every tab; only its body scrolls */
+.modal.tall {
+  height: min(680px, 100%);
+}
+.modal.tall .mbody {
+  flex: 1;
+  min-height: 0;
+}
+.modal.tall .tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface);
+}
 .mhead {
   display: flex;
   align-items: center;

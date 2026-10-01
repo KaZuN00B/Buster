@@ -669,8 +669,12 @@ export function SearchScreen({ status }: { status: Status }) {
               spellCheck={false}
               autoComplete="off"
               onChange={(e) => ((histIdx.current = -1), onQuery(e.target.value))}
-              onKeyDown={onKey}
-              onFocus={() => setFocused(true)}
+              onKeyDown={(e) => {
+                if ((e.key.length === 1 && !e.ctrlKey && !e.metaKey) || e.key === 'Backspace' || e.key === 'Delete') setFocused(true);
+                onKey(e);
+              }}
+              // the app focuses this box on its own (start, window focus): the hints wait for a click or typing
+              onMouseDown={() => setFocused(true)}
               onBlur={() => setFocused(false)}
               aria-label="Search files"
             />
