@@ -24,15 +24,16 @@ Buster finds files and folders on your computer instantly and helps you clean up
 18. [Checking what Buster knows](#checking-what-buster-knows)
 19. [Drives](#drives)
 20. [Starting with Windows, the tray and the shortcut](#starting-with-windows-the-tray-and-the-shortcut)
-21. [Settings](#settings)
-22. [Menus and shortcuts](#menus-and-shortcuts)
-23. [Troubleshooting and FAQ](#troubleshooting-and-faq)
-24. [Uninstalling](#uninstalling)
+21. [The background service](#the-background-service)
+22. [Settings](#settings)
+23. [Menus and shortcuts](#menus-and-shortcuts)
+24. [Troubleshooting and FAQ](#troubleshooting-and-faq)
+25. [Uninstalling](#uninstalling)
 
 ## Getting started
 
 1. Install Buster from the [latest release](https://github.com/KaZuN00B/Buster/releases/latest) (or run the portable `Buster-portable-x64.exe`). The files are not code-signed yet, so Windows SmartScreen shows a warning: choose **More info**, then **Run anyway**. Compare the download with `SHA256SUMS.txt` from the release page if you want to be sure it is intact.
-2. Start Buster. Reading the NTFS master file table needs administrator rights. If Buster was started normally you see a screen with a **Restart as administrator** button; accept the Windows prompt.
+2. Start Buster. Reading the NTFS master file table needs administrator rights. If Buster was started normally you see a screen with two choices: **Install the Buster service** (one Windows prompt, then Buster never needs administrator rights again; see [The background service](#the-background-service)) or **Restart as administrator** (every time).
 3. The first time, a [setup wizard](#first-run-setup) asks what to index and how Buster should look and behave. You can skip it to index everything.
 4. Buster then shows **Building your index** with a progress bar. On a typical SSD this takes a few seconds per million files. When it finishes Buster lists every file and folder you chose to index, in name order.
 
@@ -258,6 +259,17 @@ These options are in **Settings → General** and in the last wizard steps.
 - **One copy at a time.** Starting Buster again, from the Start menu or by double-clicking the program, brings the running copy to the front instead of opening a second one.
 - **Show hidden and system files** is on by default. Switch it off to leave files and folders that Windows marks hidden or system out of the results.
 
+## The background service
+
+Reading every drive's file table needs administrator rights, which Windows only gives to a program through a prompt. **Settings → General → Background service → Install** (or the same button on the permission screen) installs a small Windows service after one prompt. From then on the Buster window runs as a normal user and gets its file list from the service: first start, saved-index checks and live changes all work as before, and if the service is stopped and started again the window picks up where it was.
+
+- The service is the Buster program itself, started by Windows with `--service` as the system account. It only sends file names, sizes and dates, never file contents, and only answers four requests (ping, volume info, a full scan, follow changes).
+- **Everyone who uses this PC can then search every drive through it, including file names in other people's folders.** On a PC that only you use, nothing changes in practice. If several people share the PC, keep the service off and use **Restart as administrator** instead.
+- The service points at one copy of Buster. If you install it from a copy that you later move or delete, press **Install** again from the copy you keep ("Use this copy"). The installer and updates stop and restart the service around the file replacement.
+- **Remove** in the same place deletes the service; uninstalling Buster does too.
+- If the service stops while Buster runs, Buster shows the permission screen again and carries on by itself as soon as the service is back.
+- **Start with Windows** still starts the full program with administrator rights through its sign-in task; that has no prompt either way.
+
 ## Settings
 
 Open **Tools → Settings** (Ctrl + ,). Changes apply immediately, except the folder rules in Indexing, which apply when you press **Apply and re-index** because they rebuild the index.
@@ -303,7 +315,7 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 
 **Windows SmartScreen blocks the installer.** The release is not code-signed yet. Choose *More info*, then *Run anyway*, and compare the file with `SHA256SUMS.txt` on the release page.
 
-**Buster asks for administrator rights every time.** Reading the file table needs them. Switch on **Settings → General → Start with Windows** to start it at sign-in without a prompt. A background service that removes the prompt completely is planned (see the [roadmap](ROADMAP.md)).
+**Buster asks for administrator rights every time.** Reading the file table needs them. Install the background service (Settings → General → Background service) to stop being asked, or switch on **Settings → General → Start with Windows** to start it at sign-in without a prompt.
 
 **A file or drive is missing.** Open Settings → Drives and check the drive is ticked and, for USB or network drives, that removable or network drives are on. Then try File → Re-index now.
 
@@ -333,4 +345,4 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 
 ## Uninstalling
 
-Use **Settings → Apps → Installed apps → Buster → Uninstall**. The uninstaller also removes the sign-in task. Three folders remain for a clean removal by hand: your settings in `%APPDATA%\Buster`, the saved index in `%LOCALAPPDATA%\Buster`, and the web view's cache in `%LOCALAPPDATA%\com.buster.app`. The portable version creates the web view cache folder as well, and keeps its settings and saved index next to the program. If you used the portable version with **Start with Windows**, switch the option off before deleting it, or run `schtasks /Delete /TN Buster /F` in an administrator terminal.
+Use **Settings → Apps → Installed apps → Buster → Uninstall**. The uninstaller also removes the sign-in task and the background service. Three folders remain for a clean removal by hand: your settings in `%APPDATA%\Buster`, the saved index in `%LOCALAPPDATA%\Buster`, and the web view's cache in `%LOCALAPPDATA%\com.buster.app`. The portable version creates the web view cache folder as well, and keeps its settings and saved index next to the program. If you used the portable version with **Start with Windows**, switch the option off before deleting it, or run `schtasks /Delete /TN Buster /F` in an administrator terminal.

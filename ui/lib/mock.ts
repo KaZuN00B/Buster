@@ -1,5 +1,5 @@
 // Browser-only test backend: `next dev` then open /?mock. Not used inside the Tauri app (MOCK is false there).
-import type { DriveInfo, ExportReply, FacetsReply, QuickReply, SearchFilters, VolumeInfo, DupReply, ExtStat, Explain, LogEntry, Library, ContentProgress, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
+import type { ServiceInfo, DriveInfo, ExportReply, FacetsReply, QuickReply, SearchFilters, VolumeInfo, DupReply, ExtStat, Explain, LogEntry, Library, ContentProgress, Row, SearchArgs, SearchReply, SettingsInfo, Status, TrashReply, VerifyReply } from './api';
 import { DEFAULT_SETTINGS, type Settings } from './settings';
 
 export const MOCK = typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window) && new URLSearchParams(window.location.search).has('mock');
@@ -41,6 +41,7 @@ const mockLib: Library = {
   ],
 };
 let mockPaused = false;
+const mockService: ServiceInfo = { installed: false, running: false, path: '', elevated: false, thisCopy: false };
 const quickLog: { what: string; data: unknown }[] = [];
 function record(what: string, data: unknown) {
   quickLog.push({ what, data });
@@ -286,6 +287,12 @@ export const mock = {
     quickResize: async (height: number) => void record('resize', { height }),
     quickToMain: async (query: string) => void record('toMain', { query }),
     relaunchElevated: async () => {},
+    serviceInfo: async (): Promise<ServiceInfo> => ({ ...mockService }),
+    serviceSetup: async (install: boolean): Promise<ServiceInfo> => {
+      record('servicesetup', { install });
+      Object.assign(mockService, { installed: install, running: install, path: install ? 'C:\\Program Files\\Buster\\Buster.exe' : '', thisCopy: install });
+      return { ...mockService };
+    },
   },
   on: {
     status: async (f: (s: Status) => void) => {

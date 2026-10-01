@@ -1,4 +1,4 @@
-// Helpers for tests that drive the real app: a portable copy with a WebView2 debug port (see tools/realapp/README.md).
+// Helpers for tests that drive the real app: a portable copy with a WebView2 debug port (see ui/realapp/README.md).
 import { execSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

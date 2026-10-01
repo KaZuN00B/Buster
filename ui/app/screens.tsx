@@ -1,6 +1,6 @@
 'use client';
 import { motion as fm, useReducedMotion } from 'framer-motion';
-import { ShieldCheck } from 'lucide-react';
+import { Server, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { api, type Status } from '../lib/api';
 import { fade, motion } from '../lib/motion';
@@ -65,6 +65,7 @@ export function FirstRun({ status }: { status: Status }) {
 
 export function ElevationScreen() {
   const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
   return (
     <div className="center">
       <fm.div className="card glass" {...fade}>
@@ -76,10 +77,22 @@ export function ElevationScreen() {
         <p>Nothing leaves your computer. Without this permission Buster cannot build its index.</p>
         <button
           className="btn"
-          onClick={() => api.relaunchElevated().catch((e) => setErr(String(e)))}
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            setErr('');
+            api.serviceSetup(true).catch((e) => (setErr(String(e)), setBusy(false)));
+          }}
         >
+          <Server size={16} style={{ verticalAlign: '-3px', marginRight: 6 }} />
+          {busy ? 'Installing…' : 'Install the Buster service (asks once)'}
+        </button>
+        <p className="shint">
+          A small Windows service reads the file table for Buster, so the window itself never needs administrator rights again. It only passes on file names and sizes, and everyone who uses this PC can then search every drive. Remove it any time in Settings, General.
+        </p>
+        <button className="btn ghost" disabled={busy} onClick={() => api.relaunchElevated().catch((e) => setErr(String(e)))}>
           <ShieldCheck size={16} style={{ verticalAlign: '-3px', marginRight: 6 }} />
-          Restart as administrator
+          Or restart as administrator
         </button>
         {err && <p className="err">{err}</p>}
       </fm.div>

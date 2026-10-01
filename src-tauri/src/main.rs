@@ -6,6 +6,7 @@ mod changes;
 mod library;
 mod menu;
 mod quick;
+mod service;
 mod settings;
 mod thumb;
 
@@ -1266,6 +1267,19 @@ fn wait_for_parent() {
 }
 
 fn main() {
+    // the background service and its installer run this same program without opening a window
+    let args: Vec<String> = std::env::args().collect();
+    let has = |f: &str| args.iter().any(|a| a == f);
+    if has(service::RUN) {
+        buster_ntfs::service::run_as_service();
+        return;
+    }
+    if has(service::INSTALL) {
+        std::process::exit(service::install());
+    }
+    if has(service::REMOVE) {
+        std::process::exit(service::remove());
+    }
     wait_for_parent();
     tauri::Builder::default()
         // starting Buster again (shortcut, Start menu) brings the running one to the front instead of opening a second index
@@ -1436,6 +1450,8 @@ fn main() {
             library::library_unpin,
             library::library_clear_recent,
             relaunch_elevated,
+            service::service_info,
+            service::service_setup,
             extension_stats,
             get_settings,
             set_settings,

@@ -6,7 +6,10 @@
     "dev": "next dev -p 3000",
     "build": "next build",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test lib/tokens.test.mjs"
+    "test": "node --experimental-strip-types --test lib/tokens.test.mjs",
+    "realapp:files": "node realapp/files.mjs",
+    "realapp:drag": "node realapp/drag.mjs",
+    "realapp:service": "node realapp/service.mjs"
   },
   "dependencies": {
     "@tanstack/react-virtual": "^3.13.0",
@@ -22,6 +25,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "puppeteer-core": "^24.43.1",
     "typescript": "^5.6.0"
   },
   "license": "MIT",

@@ -89,7 +89,13 @@ On the same debug build: search for three seeded files and call `copy_selection`
 
 ## Real-app scripts
 
-`tools/realapp` holds scripts that drive the real app through the debug port: rename, delete to the Recycle Bin, custom actions, and dragging files out of the window onto a real drop target (`drop_target` example). They use real input and are described in `tools/realapp/README.md`.
+`ui/realapp` holds scripts that drive the real app through the debug port: rename, delete to the Recycle Bin, custom actions, and dragging files out of the window onto a real drop target (`drop_target` example). They use real input and are described in `ui/realapp/README.md`.
+
+## Testing the background service
+
+On a scratch NTFS volume (see the scratch disk section above), as administrator: `cargo run -p buster-ntfs --example service_selftest -- V` serves the pipe from the test process and checks a scan through it against a direct scan (identical records), the journal position checks, a live create and rename, and that a stop is honoured within two seconds.
+
+`ui/realapp/service.mjs` (see `ui/realapp/README.md`) installs the real service for a throwaway copy and checks the window running without administrator rights: it asks for permission, notices the service and indexes through it without a restart, follows creates, renames and deletes, survives `sc stop` and `sc start`, and installs and removes the service from the window. Start the unprivileged copy with `RESTRICTED_EXE` set to the `run_restricted` example (it removes the Administrators group and privileges from the token, which also works on a PC where UAC is off); on a PC with UAC on the script uses `explorer.exe` instead. The script deletes the service when it ends.
 
 ## Browser tests of the UI
 

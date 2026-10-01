@@ -19,7 +19,7 @@ flowchart TB
   APP[src-tauri<br/>IPC, menu, settings, thumbnails protocol] --> UI[ui<br/>Next.js static export]
 ```
 
-The app is one Windows process (the Tauri shell with the engine inside) plus the WebView2 renderer. Splitting the engine into an elevated background service is planned; the engine crate has no UI dependencies so it can move.
+The app is one Windows process (the Tauri shell with the engine inside) plus the WebView2 renderer. The engine reads volumes through `buster_ntfs::Source`: a `Volume` opened directly when the process may do that, otherwise the same operations (volume info, scan into a `RecordSink`, follow the journal) answered by the optional background service over the named pipe `\\.\pipe\BusterIndexer` (`service.rs` is the server and the Windows service wrapper, `remote.rs` the client, `wire.rs` the length-prefixed binary messages, `src-tauri/src/service.rs` installation through `sc.exe` and an elevated copy of the program). Whether the process can read volumes is decided by trying to open one, not by looking at the token (with UAC off every token of an administrator looks elevated). When the window cannot read volumes it shows the permission screen and the engine waits, re-checking every second, so installing the service continues the start without a restart.
 
 ## Crates
 

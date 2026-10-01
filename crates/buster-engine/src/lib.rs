@@ -9,7 +9,7 @@ mod content;
 
 pub use buster_core::Facets;
 use buster_core::{Builder, Change, ExtStat, Generation, Index, Query, ScopeRules, ScopeState};
-use buster_ntfs::{JournalState, NtfsError, Volume, WatchEnd};
+use buster_ntfs::{JournalState, NtfsError, Source, WatchEnd};
 use buster_walk::{DriveInfo, DriveKind};
 pub use content::{ContentJob, Progress};
 use serde::Serialize;
@@ -553,7 +553,7 @@ impl Engine {
                         journal_id: cv.journal_id,
                         next_usn: cv.next_usn,
                     };
-                    let ok = Volume::open(cv.letter)
+                    let ok = Source::open(cv.letter)
                         .map(|v| v.serial() == cv.serial && v.can_resume(&state))
                         .unwrap_or(false);
                     if ok {
@@ -695,9 +695,16 @@ impl Engine {
         }
         let mut first = true;
         loop {
-            if !buster_ntfs::is_elevated() {
+            if !buster_ntfs::can_read_volumes() {
                 self.set(Status::NeedsElevation);
-                return;
+                // wait for the background service to appear (installed from that screen) or for the program to exit
+                while !self.stop.load(Ordering::Relaxed) && !buster_ntfs::can_read_volumes() {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                if self.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                self.set(Status::Starting);
             }
             let t0 = Instant::now();
             let rules = self.rules.lock().unwrap().clone();
@@ -804,7 +811,7 @@ impl Engine {
                         self.clone(),
                     );
                     std::thread::spawn(move || {
-                        let end = match (Volume::open(letter), start) {
+                        let end = match (Source::open(letter), start) {
                             (Ok(v), Some(js)) => v.watch(js, &run_stop, |changes, state| {
                                 me.hold(&run_stop);
                                 let changes = me.filter(changes);
@@ -899,7 +906,7 @@ impl Engine {
         let mut b = Builder::with_capacity(1_000_000, 24);
         let mut journals = Vec::new();
         for (n, &letter) in letters.iter().enumerate() {
-            let mut vol = Volume::open(letter)?;
+            let mut vol = Source::open(letter)?;
             self.serials.lock().unwrap().insert(letter, vol.serial());
             let last = Mutex::new(Instant::now() - Duration::from_secs(1));
             let name = format!("{}:", letter as char);

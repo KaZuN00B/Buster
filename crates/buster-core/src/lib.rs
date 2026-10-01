@@ -25,6 +25,18 @@ pub struct FileRecord<'a> {
     pub attrs: u32,
 }
 
+/// Where a scan puts the records it reads: the index `Builder`, or (in the background service) a stream to the app.
+pub trait RecordSink {
+    /// Returns false when the record was skipped (see `Builder::push`).
+    fn push(&mut self, r: &FileRecord) -> bool;
+}
+
+impl RecordSink for Builder {
+    fn push(&mut self, r: &FileRecord) -> bool {
+        Builder::push(self, r)
+    }
+}
+
 /// Append the case-folded form of `name` to `out`.
 /// Invariant: output byte length equals input byte length, so the folded arena shares offsets with the
 /// original arena. A char whose lowercase changes its UTF-8 length is left unchanged.

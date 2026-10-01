@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { api, type DriveInfo, type VolumeInfo } from '../lib/api';
+import { api, type DriveInfo, type ServiceInfo, type VolumeInfo } from '../lib/api';
 import { formatInt } from '../lib/format';
 import { DEFAULT_ACCENT, type General, type Indexing, type Settings, type Updater } from '../lib/settings';
 import { Choice, FolderList, Row, Seg, Switch, Tick } from './controls';
@@ -202,6 +202,41 @@ export async function applyGeneral(prev: General, next: General): Promise<{ erro
 }
 
 /** `live` applies Windows-level changes immediately (Settings dialog); otherwise they are applied when the wizard finishes. */
+/** Status of the background service, with install and remove. */
+function ServiceRow() {
+  const [info, setInfo] = useState<ServiceInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  useEffect(() => void api.serviceInfo().then(setInfo).catch(() => {}), []);
+  if (!info) return null;
+  const run = (install: boolean) => {
+    setBusy(true);
+    setErr('');
+    api
+      .serviceSetup(install)
+      .then(setInfo)
+      .catch((e) => setErr(String(e)))
+      .finally(() => setBusy(false));
+  };
+  const state = info.installed ? (info.running ? 'Installed and running' : 'Installed, not running') : 'Not installed';
+  return (
+    <Row
+      label="Background service"
+      hint={`${state}${info.installed && info.path ? ` (${info.path})` : ''}. A small Windows service reads the file table so that Buster does not need administrator rights. It passes on file names and sizes only, but everyone who uses this PC can then search every drive. ${info.installed && !info.thisCopy ? 'It starts a different copy of Buster than this one; Install points it here. ' : ''}${err}`}
+    >
+      {info.installed && info.thisCopy ? (
+        <button className="btn small ghost" disabled={busy} onClick={() => run(false)}>
+          Remove
+        </button>
+      ) : (
+        <button className="btn small" disabled={busy} onClick={() => run(true)}>
+          {info.installed ? 'Use this copy' : 'Install'}
+        </button>
+      )}
+    </Row>
+  );
+}
+
 export function GeneralPanel({ s, update, live }: P & { live: boolean }) {
   const g = s.general;
   const [err, setErr] = useState('');
@@ -258,6 +293,7 @@ export function GeneralPanel({ s, update, live }: P & { live: boolean }) {
       <Row label="Show hidden and system files" hint="Files and folders Windows marks as hidden or system.">
         <Switch on={g.showHidden} onChange={(showHidden) => void change({ showHidden })} label="Show hidden and system files" />
       </Row>
+      {live && <ServiceRow />}
       {err && <p className="err">{err}</p>}
     </>
   );

@@ -28,7 +28,7 @@ pub struct ExtStat {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OwnedRecord {
     pub volume: u8,
     pub file_id: u64,

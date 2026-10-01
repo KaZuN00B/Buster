@@ -65,7 +65,7 @@ The screenshots use generated sample files and demo data, not real user data.
 
 1. Download `Buster_x.y.z_x64-setup.exe` from the [latest release](https://github.com/KaZuN00B/Buster/releases/latest) and run it.
 2. The installer is **not code-signed yet**, so Windows SmartScreen will warn you: choose *More info*, then *Run anyway*. You can verify the download against the SHA-256 checksum published with each release.
-3. Start Buster. It needs administrator rights to read the MFT; if you start it normally it shows a screen with a **Restart as administrator** button.
+3. Start Buster. It needs administrator rights to read the MFT; if you start it normally it shows a screen where you can **install the Buster service** (one prompt, then the window runs without administrator rights) or **restart as administrator**.
 4. The first time, a short setup wizard asks what to index and how Buster should look and behave (or skip it to index everything). Buster scans once; every later start is instant.
 
 **Requirements:** Windows 10 or 11 (x64), Microsoft Edge WebView2 runtime (preinstalled on Windows 11; the installer fetches it if missing).
@@ -175,7 +175,7 @@ Tips:
 
 **Working today:** fast indexing of every drive (file table for NTFS, folder walk plus live watching for everything else, hot-plug), live updates, journal-reset recovery, search with type, size and date filters, thumbnails and Explorer-style scaling, the file-type catalog and your own types, the duplicate finder with safe cleanup, a native menu bar, themes and a JSON settings file, a Windows installer and a portable build.
 
-**Not done yet** (see [docs/ROADMAP.md](docs/ROADMAP.md)): a background service so the UI does not need elevation, a saved index for instant startup, content search inside documents, OCR, natural-language queries, remote sources (S3, Tailscale), code signing.
+**Not done yet** (see [docs/ROADMAP.md](docs/ROADMAP.md)): a saved index for instant startup, content search inside documents, OCR, natural-language queries, remote sources (S3, Tailscale), code signing.
 
 **Known limitations:**
 - The installer and binaries are unsigned, so Windows SmartScreen warns.
@@ -202,7 +202,7 @@ Open **Tools > Settings** (Ctrl + ,). Options are saved immediately to `%APPDATA
 ## Security and privacy
 
 - **Local only.** Buster has no telemetry and makes no network requests of its own. It only reads network drives that you turn on in Settings.
-- **Administrator rights.** Reading the file table needs them. Buster shows the names of all indexed files to whoever uses the app, including files that user cannot read, as other file-table search tools do.
+- **Administrator rights.** Reading the file table needs them; the optional background service (Settings, General) holds them instead of the window. Through it everyone who uses the PC can search every drive. Buster shows the names of all indexed files to whoever uses the app, including files that user cannot read, as other file-table search tools do.
 - **Files.** Searching never reads file contents. Windows reads files to make thumbnails, and "Verify contents" in the duplicate finder reads the files you ask it to compare. The duplicate finder only moves files to the Recycle Bin, always keeps one copy and asks before it does anything.
 - Please report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 

@@ -2,8 +2,13 @@
 //! Needs Administrator (raw volume handle). `Volume::open` reports `NtfsError::NeedsElevation` instead of failing silently.
 
 pub mod parse;
+pub mod remote;
+pub mod service;
+pub mod wire;
 
-use buster_core::{Builder, Change, FileRecord, OwnedRecord};
+pub use remote::{can_read_volumes, service_available, Remote, Source};
+
+use buster_core::{Change, FileRecord, OwnedRecord, RecordSink};
 use parse::{apply_fixups, mft_runs, parse_record, Name, Parsed};
 use rayon::prelude::*;
 use std::collections::BTreeSet;
@@ -274,7 +279,7 @@ impl Volume {
     /// Records with an $ATTRIBUTE_LIST are held back and merged with their extension records before pushing.
     pub fn scan(
         &mut self,
-        b: &mut Builder,
+        b: &mut dyn RecordSink,
         progress: &(dyn Fn(u64, u64) + Sync),
     ) -> Result<JournalState, NtfsError> {
         use std::os::windows::fs::FileExt;
@@ -520,7 +525,7 @@ fn visible(p: &Parsed, n: &Name) -> bool {
     (p.index >= 24 || p.index == 5) && (n.parent >= 24 || n.parent == 5)
 }
 
-fn push_parsed(b: &mut Builder, letter: u8, p: &Parsed) {
+fn push_parsed(b: &mut dyn RecordSink, letter: u8, p: &Parsed) {
     for n in p.names.iter().filter(|n| visible(p, n)) {
         b.push(&FileRecord {
             volume: letter,

@@ -48,6 +48,8 @@ export type VerifyReply = { hashes: (string | null)[]; identical: boolean };
 export type Explain = { state: 'indexed' | 'skipped' | 'missing' | 'pending' | 'unknown' | 'invalid'; message: string };
 export type ContentProgress = { seq: number; searched: number; total: number; matches: number; finished: boolean };
 export type LogEntry = { atMs: number; text: string };
+/** The background service that lets the window run without administrator rights. */
+export type ServiceInfo = { installed: boolean; running: boolean; path: string; elevated: boolean; thisCopy: boolean };
 export type LibItem = { name: string; path: string; isDir: boolean; exists: boolean };
 export type Library = { pinned: LibItem[]; recent: LibItem[] };
 export type ExtStat = { ext: string; count: number; bytes: number };
@@ -112,6 +114,9 @@ const real = {
   reveal: (seq: number, pos: number) => invoke<void>('reveal', { seq, pos }),
   open: (seq: number, pos: number) => invoke<void>('open_item', { seq, pos }),
   relaunchElevated: () => invoke<void>('relaunch_elevated'),
+  serviceInfo: () => invoke<ServiceInfo>('service_info'),
+  /** Install or remove the background service (one Windows permission prompt). */
+  serviceSetup: (install: boolean) => invoke<ServiceInfo>('service_setup', { install }),
   extensionStats: () => invoke<ExtStat[]>('extension_stats'),
   getVolumes: () => invoke<VolumeInfo[]>('get_volumes'),
   listDrives: () => invoke<DriveInfo[]>('list_drives'),
