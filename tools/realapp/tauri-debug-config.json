@@ -1,0 +1,1 @@
+{"identifier":"com.buster.rt","app":{"windows":[{"label":"main","title":"Buster","width":1040,"height":700,"minWidth":640,"minHeight":420,"center":true,"transparent":true,"visible":false,"additionalBrowserArgs":"--remote-debugging-port=9333 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"}]}}

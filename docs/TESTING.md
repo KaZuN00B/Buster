@@ -87,6 +87,10 @@ Same throwaway portable copy as above, plus a build whose WebView2 has a debug p
 
 On the same debug build: search for three seeded files and call `copy_selection` (`files`, `paths`, `names`) and `export_results` (`paths`, `csv`, `clipboard`) from the page, then read the clipboard with `Get-Clipboard -Format FileDropList` and `Get-Clipboard -Raw` (back up your own clipboard text first and restore it afterwards; ask for a fresh search id before each call, because the open window re-runs its own search when the index changes). Call `explain_path` for an indexed file, a missing file, a non-path and an absent drive; turn on `set_paused`, create a file, check it is not found, resume and check it appears; check `activity_log` has the scan, pause and resume; check `folder_weights` returns real folders; turn on the developer-folder rule and check `explain_path` names `node_modules`. The save dialog is not automated: click Export > Save as CSV once by hand.
 
+## Real-app scripts
+
+`tools/realapp` holds scripts that drive the real app through the debug port: rename, delete to the Recycle Bin, custom actions, and dragging files out of the window onto a real drop target (`drop_target` example). They use real input and are described in `tools/realapp/README.md`.
+
 ## Browser tests of the UI
 
 The checks that matter are written as small scripts against the mock backend: typed filters and chips, completions, the quick bar's keys, saved and recent searches, Alt+Up/Down, the Narrow bar, and the "nothing matches" suggestions. Real-app scripts then repeat the important ones against the real index (a unique name for every test file, because your own disk has files named almost anything).

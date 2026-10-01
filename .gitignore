@@ -3,3 +3,4 @@
 /dist
 /src-tauri/gen
 *.tsbuildinfo
+/tools/realapp/node_modules

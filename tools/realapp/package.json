@@ -1,0 +1,13 @@
+{
+  "name": "buster-realapp-tests",
+  "private": true,
+  "type": "module",
+  "description": "Scripts that drive the real Buster app through its WebView2 debug port (see README.md)",
+  "scripts": {
+    "files": "node files.mjs",
+    "drag": "node drag.mjs"
+  },
+  "devDependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}
