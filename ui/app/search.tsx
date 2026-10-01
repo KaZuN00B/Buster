@@ -8,7 +8,7 @@ import { api, KIND, on, PAGE, thumbUrl, type ContentProgress, type Row, type Sea
 import { FILTER_KINDS, tokenFilters } from '../lib/kinds';
 import { describeRules } from '../lib/rules';
 import { applySuggestion, fullQuery, parseTokens, removeToken, splitTokens, suggest } from '../lib/tokens';
-import { formatDate, formatInt, formatSize } from '../lib/format';
+import { formatDate, formatInt, formatSize, highlight } from '../lib/format';
 import { ROW_HEIGHT, useSettings } from '../lib/settings';
 import { AboutDialog, FileTypesDialog, SettingsDialog, ShortcutsDialog, type Tab } from './dialogs';
 import { NoResults, type Relax } from './norecovery';
@@ -882,7 +882,11 @@ export function SearchScreen({ status }: { status: Status }) {
             <aside className="preview glass" aria-label="Preview">
               {selRow ? (
                 <>
-                  <div className="pthumb">{reply && <PreviewImage key={`${reply.seq}-${sel}`} seq={reply.seq} index={sel} kind={selRow.kind} />}</div>
+                  {reply && !selRow.isDir && (selRow.kind === KIND.text || selRow.kind === KIND.other) ? (
+                    <PreviewText key={`${reply.seq}-${sel}`} seq={reply.seq} index={sel} kind={selRow.kind} terms={parsed.content} />
+                  ) : (
+                    <div className="pthumb">{reply && <PreviewImage key={`${reply.seq}-${sel}`} seq={reply.seq} index={sel} kind={selRow.kind} />}</div>
+                  )}
                   <div className="pname">{selRow.name}</div>
                   <div className="pmeta">{selRow.path}</div>
                   <div className="pmeta">
@@ -1083,6 +1087,38 @@ function TypeMenu({
         </div>
       )}
     </div>
+  );
+}
+
+/** The start of a text file, with the `content:` words marked. Shows the file's icon instead when it is not text. */
+function PreviewText({ seq, index, kind, terms }: { seq: number; index: number; kind: number; terms: string[] }) {
+  const [state, setState] = useState<'loading' | 'none' | { text: string; truncated: boolean }>('loading');
+  const box = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    let alive = true;
+    // wait a moment, so that moving through a list with the arrow keys does not read every file passed
+    const t = setTimeout(() => api.previewText(seq, index).then((p) => alive && setState(p ?? 'none')).catch(() => alive && setState('none')), 120);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [seq, index]);
+  const parts = useMemo(() => (typeof state === 'object' ? highlight(state.text, terms) : []), [state, terms]);
+  useEffect(() => {
+    // bring the first match into view
+    const m = box.current?.querySelector('mark') as HTMLElement | null;
+    if (box.current && m) box.current.scrollTop = Math.max(0, m.offsetTop - box.current.clientHeight / 3);
+  }, [parts]);
+  if (typeof state !== 'object') {
+    return <div className="pthumb">{state === 'none' ? <KindIcon kind={kind} size={72} /> : null}</div>;
+  }
+  return (
+    <>
+      <pre className="ptext" ref={box} aria-label="File text">
+        {parts.map((p, k) => (p.hit ? <mark key={k}>{p.t}</mark> : p.t))}
+      </pre>
+      {state.truncated && <div className="pmeta">Only the start of the file is shown.</div>}
+    </>
   );
 }
 

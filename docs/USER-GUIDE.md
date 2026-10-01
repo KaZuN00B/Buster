@@ -62,7 +62,7 @@ Nothing is saved until the last step. Run the wizard again any time from **Tools
 | Header buttons | Find duplicates and Settings. |
 | Toolbar | **Type** dropdown, active filter tags, **size** and **date** filters, **sort** menu, view buttons, thumbnail size slider, preview pane toggle. |
 | Results | The list or thumbnail grid. Only the rows you can see are drawn, so millions of results stay smooth. |
-| Preview pane (optional, right) | A large preview and details of the selected file, with Open, Show in folder and Copy path. |
+| Preview pane (optional, right) | A large preview (the start of the text for text files) and details of the selected file, with Open, Show in folder and Copy path. |
 | Status bar (bottom) | How many files are indexed and on which drives, how many results match, how long the search took, and how long a keystroke took to appear on screen. |
 
 ## Searching
@@ -145,7 +145,7 @@ All filters combine with each other and with your search text.
 - **Details** shows a table with name, path, size and modified date. Choose which columns appear in Settings.
 - **Thumbnails** shows a grid of previews. Photos, videos and PDFs show their content; other files show their type icon. Word and Excel files show a content preview when Microsoft Office's thumbnail handler is installed and the file contains one.
 - **Resize like Explorer:** hold **Ctrl** and scroll the mouse wheel (or pinch on a trackpad) over the results. Thumbnails grow and shrink from 16 to 320 px; below 40 px the view switches to the details list. **Ctrl +**, **Ctrl −** and **Ctrl 0** do the same from the keyboard, and there is a slider in the toolbar.
-- **Preview pane** (Ctrl + P): a large preview of the selected item, its full path, size and date.
+- **Preview pane** (Ctrl + P): a large preview of the selected item, its full path, size and date. For a text or code file the preview is the start of the file's text (the first 64 KB); after a search inside files the searched words are marked and the first one is in view. Files that look binary keep their icon, and files that are only in the cloud (OneDrive and similar) are never opened by the preview or by search inside files, so nothing is downloaded behind your back.
 
 ## Working with results
 

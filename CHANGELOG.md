@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **Text preview.** With the preview pane on, a text or code file shows its first 64 KB as text (UTF-8, or UTF-16 with a byte-order mark; files that look binary keep their icon). After a content search the searched words are marked and the first match is scrolled into view. Moving through the list quickly reads only the file where you stop.
+
+### Fixed
+- Search inside files no longer reads files that are only in the cloud (OneDrive and similar placeholders): reading one would have downloaded it. The preview skips them too.
+
 ## [0.6.0] - 2026-10-01
 
 ### Added

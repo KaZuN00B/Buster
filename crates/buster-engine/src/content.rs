@@ -127,7 +127,11 @@ impl ContentJob {
     }
 }
 
-/// Files the index lists that are worth reading: not folders, not empty, not too big, and text unless the query chose a type.
+/// File attributes of files whose content is not on this PC (cloud placeholders): reading one would download it.
+pub const NOT_LOCAL: u32 = 0x1000 | 0x40000 | 0x400000;
+
+/// Files the index lists that are worth reading: not folders, not empty, not too big, not cloud-only, and text unless the
+/// query chose a type.
 pub fn candidates(gen: &Generation, ids: Vec<u32>, any_type: bool) -> Vec<u32> {
     ids.into_iter()
         .filter(|&g| {
@@ -135,9 +139,54 @@ pub fn candidates(gen: &Generation, ids: Vec<u32>, any_type: bool) -> Vec<u32> {
             !gen.is_dir(g)
                 && size > 0
                 && size <= MAX_BYTES
+                && gen.attrs(g) & NOT_LOCAL == 0
                 && (any_type || is_text(gen.kind(g), &gen.name(g)))
         })
         .collect()
+}
+
+/// How much of a file the preview shows.
+pub const PREVIEW_BYTES: usize = 64 * 1024;
+
+/// The start of a text file for the preview pane: at most `max` bytes, `truncated` when the file goes on. `None` for a
+/// file that cannot be read or does not look like text. UTF-8 (with or without a BOM) and UTF-16 with a BOM are understood.
+pub fn read_preview(path: &str, max: usize) -> Option<(String, bool)> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut data = Vec::new();
+    f.take(max as u64 + 1).read_to_end(&mut data).ok()?;
+    let truncated = data.len() > max;
+    data.truncate(max);
+    let text = match &data[..] {
+        [0xFF, 0xFE, rest @ ..] | [0xFE, 0xFF, rest @ ..] => {
+            let le = data[0] == 0xFF;
+            let units: Vec<u16> = rest
+                .chunks_exact(2)
+                .map(|c| {
+                    if le {
+                        u16::from_le_bytes([c[0], c[1]])
+                    } else {
+                        u16::from_be_bytes([c[0], c[1]])
+                    }
+                })
+                .collect();
+            String::from_utf16_lossy(&units)
+        }
+        _ => {
+            let d = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&data);
+            if d[..d.len().min(4096)].contains(&0) {
+                return None; // binary
+            }
+            match std::str::from_utf8(d) {
+                Ok(s) => s.to_string(),
+                // a cut in the middle of a character at the end is not an error; anything else is not UTF-8 text
+                Err(e) if truncated && d.len() - e.valid_up_to() < 4 => {
+                    String::from_utf8_lossy(&d[..e.valid_up_to()]).into_owned()
+                }
+                Err(_) => String::from_utf8_lossy(d).into_owned(),
+            }
+        }
+    };
+    Some((text, truncated))
 }
 
 fn is_text(k: u8, name: &str) -> bool {
@@ -305,6 +354,49 @@ mod tests {
     }
 
     #[test]
+    fn previews_read_the_start_of_text_files_only() {
+        let dir = std::env::temp_dir().join(format!("buster-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let w = |n: &str, b: &[u8]| {
+            let p = dir.join(n);
+            std::fs::write(&p, b).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        assert_eq!(
+            read_preview(&w("a.txt", b"hello\nworld"), 100),
+            Some(("hello\nworld".into(), false))
+        );
+        let long = "é".repeat(100); // two bytes each
+        let (t, cut) = read_preview(&w("b.txt", long.as_bytes()), 51).unwrap();
+        assert!(
+            cut && t == "é".repeat(25),
+            "a cut inside a character drops the half character: {t:?}"
+        );
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend(b"x");
+        assert_eq!(read_preview(&w("c.txt", &bom), 10).unwrap().0, "x");
+        let mut u16 = vec![0xFF, 0xFE];
+        for u in "hi é".encode_utf16() {
+            u16.extend(u.to_le_bytes());
+        }
+        assert_eq!(read_preview(&w("d.txt", &u16), 100).unwrap().0, "hi é");
+        assert_eq!(
+            read_preview(&w("e.bin", b"MZ\x90\0\0text"), 100),
+            None,
+            "binary"
+        );
+        assert_eq!(
+            read_preview(&w("f.txt", b""), 100),
+            Some((String::new(), false))
+        );
+        assert_eq!(
+            read_preview(&dir.join("missing.txt").to_string_lossy(), 10),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn binary_files_are_skipped() {
         let mut b = b"MZ\x90\x00 needle inside an exe".to_vec();
         assert!(!contains_all(&b, &terms(&["needle"])));
@@ -382,6 +474,17 @@ mod tests {
             });
             id += 1;
         }
+        // a cloud-only placeholder is never read, whatever its size
+        b.push(&FileRecord {
+            volume: drive.as_bytes()[0],
+            file_id: id + 100,
+            parent_id: parent,
+            name: "cloud.txt",
+            size: 5,
+            mtime: 0,
+            ctime: 0,
+            attrs: 0x40_0000,
+        });
         let nm = id;
         b.push(&FileRecord {
             volume: drive.as_bytes()[0],
@@ -411,6 +514,12 @@ mod tests {
             text_only.len(),
             4,
             "folders and the .bin file are not candidates: {text_only:?}"
+        );
+        assert!(
+            !candidates(&gen, ids.clone(), true)
+                .iter()
+                .any(|&g| &*gen.name(g) == "cloud.txt"),
+            "files that are not on this PC are not read"
         );
         let job = ContentJob::start(
             gen.clone(),

@@ -11,7 +11,7 @@ pub use buster_core::Facets;
 use buster_core::{Builder, Change, ExtStat, Generation, Index, Query, ScopeRules, ScopeState};
 use buster_ntfs::{JournalState, NtfsError, Source, WatchEnd};
 use buster_walk::{DriveInfo, DriveKind};
-pub use content::{ContentJob, Progress};
+pub use content::{read_preview, ContentJob, Progress, NOT_LOCAL, PREVIEW_BYTES};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;

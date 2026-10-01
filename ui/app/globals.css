@@ -575,6 +575,26 @@ button {
   max-height: 100%;
   object-fit: contain;
 }
+.ptext {
+  position: relative;
+  margin: 0;
+  max-height: 320px;
+  min-height: 60px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  font: 12px/1.45 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-weight: 400;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.ptext mark {
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
 .pname {
   font-weight: 600;
   word-break: break-word;

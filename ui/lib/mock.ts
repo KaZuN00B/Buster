@@ -192,6 +192,13 @@ export const mock = {
     },
     shellMenu: async (seq: number, positions: number[], extended = false) => void record('shellmenu', { seq, positions, extended }),
     stopContent: async () => void record('stopcontent', {}),
+    previewText: async (seq: number, pos: number) => {
+      record('previewtext', { seq, pos });
+      const r = rowAt(current[pos] ?? pos);
+      if (r.kind === 1 || r.kind === 2) return null;
+      const lines = Array.from({ length: 120 }, (_, i) => `line ${i + 1} of ${r.name}: the quick brown fox${i === 70 ? ' finds the NEEDLE here' : ''}`);
+      return { text: lines.join('\n'), truncated: true };
+    },
     renameItem: async (seq: number, pos: number, name: string) => (record('rename', { seq, pos, name }), name),
     trashItems: async (seq: number, positions: number[]) => (record('trash', { seq, positions }), { trashed: positions.length, failed: [] as string[] }),
     dragOut: async (seq: number, positions: number[]) => (record('dragout', { seq, positions }), true),

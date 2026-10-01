@@ -16,6 +16,10 @@ fs.mkdirSync(`${K}/qa_r_folder`);
 fs.writeFileSync(`${K}/qa_r_folder/inside.txt`, 'in');
 for (let i = 0; i < 12; i++) fs.writeFileSync(`${K}/qa_r_many_${i}.txt`, 'm');
 
+fs.writeFileSync(`${K}/qa_r_prev.txt`, 'first line\nsecond line with needle\n');
+fs.writeFileSync(`${K}/qa_r_prev.bin`, Buffer.concat([Buffer.from('MZ'), Buffer.from([0, 0, 0]), Buffer.from('text after nul')]));
+fs.writeFileSync(`${K}/qa_r_prev_big.log`, 'x'.repeat(200000));
+
 launch();
 const { browser, page } = await connect();
 await waitReady(page);
@@ -28,10 +32,25 @@ const pos = async (name) => {
   return { seq: r.seq, i, rows: r.rows };
 };
 
+// text preview
+let pv = await search(page, 'qa_r_prev');
+const at = (n) => pv.rows.findIndex((x) => x.name === n);
+let r = await inv(page, 'preview_text', { seq: pv.seq, pos: at('qa_r_prev.txt') });
+check('a text file previews', r.ok?.text === 'first line\nsecond line with needle\n' && r.ok.truncated === false, JSON.stringify(r));
+r = await inv(page, 'preview_text', { seq: pv.seq, pos: at('qa_r_prev.bin') });
+check('a binary file does not', r.ok === null, JSON.stringify(r));
+r = await inv(page, 'preview_text', { seq: pv.seq, pos: at('qa_r_prev_big.log') });
+check('a big file shows only its start', r.ok?.text.length === 65536 && r.ok.truncated === true, `${r.ok?.text.length}`);
+pv = await search(page, 'qa_r_folder');
+r = await inv(page, 'preview_text', { seq: pv.seq, pos: pv.rows.findIndex((x) => x.isDir) });
+check('a folder does not', r.ok === null, JSON.stringify(r));
+r = await inv(page, 'preview_text', { seq: 999999, pos: 0 });
+check('a stale search id is refused', /stale/.test(r.err ?? ''), JSON.stringify(r));
+
 // off by default
 let p = await pos('qa_r_one.txt');
 check('the test files are indexed', p.i >= 0, `${p.rows.length} rows`);
-let r = await inv(page, 'rename_item', { seq: p.seq, pos: p.i, name: 'qa_r_uno.txt' });
+r = await inv(page, 'rename_item', { seq: p.seq, pos: p.i, name: 'qa_r_uno.txt' });
 check('rename is refused while the setting is off', /Turn on/.test(r.err ?? ''), JSON.stringify(r));
 r = await inv(page, 'trash_items', { seq: p.seq, positions: [p.i] });
 check('delete is refused while the setting is off', /Turn on/.test(r.err ?? ''), JSON.stringify(r));

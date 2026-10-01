@@ -526,6 +526,35 @@ fn drag_out(
         .map_err(|_| "the drag ended unexpectedly".to_string())?
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TextPreview {
+    text: String,
+    truncated: bool,
+}
+
+/// The start of the chosen file as text, for the preview pane. None for folders, for files that do not look like text
+/// and for files that are not on this PC (reading a cloud placeholder would download it).
+#[tauri::command(async)]
+fn preview_text(
+    state: State<'_, AppState>,
+    seq: u64,
+    pos: u32,
+) -> Result<Option<TextPreview>, String> {
+    use std::os::windows::fs::MetadataExt;
+    let path = path_for(&state, seq, pos)?;
+    let Ok(md) = std::fs::metadata(&path) else {
+        return Ok(None);
+    };
+    if md.is_dir() || md.file_attributes() & buster_engine::NOT_LOCAL != 0 {
+        return Ok(None);
+    }
+    Ok(
+        buster_engine::read_preview(&path, buster_engine::PREVIEW_BYTES)
+            .map(|(text, truncated)| TextPreview { text, truncated }),
+    )
+}
+
 /// Show the item in Explorer. The path always comes from the backend session, never from the frontend.
 #[tauri::command]
 fn reveal(state: State<'_, AppState>, seq: u64, pos: u32) -> Result<(), String> {
@@ -1439,6 +1468,7 @@ fn main() {
             reveal,
             open_item,
             shell_menu,
+            preview_text,
             drag_out,
             actions::run_action,
             changes::rename_item,
