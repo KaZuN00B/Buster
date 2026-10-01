@@ -99,6 +99,10 @@ On a scratch NTFS volume (see the scratch disk section above), as administrator:
 
 ## Browser tests of the UI
 
+`npm run test:browser` (in `ui`, after `npm run build`) serves `ui/out` and runs every `ui/browser/*.test.mjs` in headless Chrome against the mock backend, one file at a time, and prints `ok` or `FAIL` per check. CI runs it on every push. `npm run test:browser -- preview` runs only the files whose name contains `preview`. Set `CHROME_PATH` if Chrome is not in its usual place. New tests start with `const { page, check, finish } = await open()` from `lib.mjs` and end with `await finish()`.
+
+Older notes on the same idea:
+
 The checks that matter are written as small scripts against the mock backend: typed filters and chips, completions, the quick bar's keys, saved and recent searches, Alt+Up/Down, the Narrow bar, and the "nothing matches" suggestions. Real-app scripts then repeat the important ones against the real index (a unique name for every test file, because your own disk has files named almost anything).
 
 

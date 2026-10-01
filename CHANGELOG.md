@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 - **Text preview.** With the preview pane on, a text or code file shows its first 64 KB as text (UTF-8, or UTF-16 with a byte-order mark; files that look binary keep their icon). After a content search the searched words are marked and the first match is scrolled into view. Moving through the list quickly reads only the file where you stop.
 
+### Changed
+- The UI browser tests (rename and delete, actions, drag-out, preview, content highlight, operators, pinned files, hints and Settings size) live in `ui/browser` and run in CI on every push (`npm run test:browser`).
+
 ### Fixed
 - Search inside files no longer reads files that are only in the cloud (OneDrive and similar placeholders): reading one would have downloaded it. The preview skips them too.
 

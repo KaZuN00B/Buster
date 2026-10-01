@@ -7,6 +7,7 @@
     "build": "next build",
     "typecheck": "tsc --noEmit",
     "test": "node --experimental-strip-types --test lib/tokens.test.mjs",
+    "test:browser": "node browser/run.mjs",
     "realapp:files": "node realapp/files.mjs",
     "realapp:drag": "node realapp/drag.mjs",
     "realapp:service": "node realapp/service.mjs"
