@@ -7,6 +7,7 @@
 
 use buster_core::{kind, Generation};
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,7 +48,8 @@ pub struct Progress {
 pub struct ContentJob {
     total: usize,
     searched: AtomicUsize,
-    matches: Mutex<Vec<u32>>,
+    /// Global id and the line where the first text was found.
+    matches: Mutex<Vec<(u32, String)>>,
     finished: AtomicBool,
     cancelled: AtomicBool,
 }
@@ -87,8 +89,8 @@ impl ContentJob {
                             if me.cancelled.load(Ordering::Relaxed) {
                                 return;
                             }
-                            if file_has_all(&gen.path(g), &terms) {
-                                me.matches.lock().unwrap().push(g);
+                            if let Some(line) = file_has_all(&gen.path(g), &terms) {
+                                me.matches.lock().unwrap().push((g, line));
                             }
                             me.searched.fetch_add(1, Ordering::Relaxed);
                         }
@@ -118,7 +120,7 @@ impl ContentJob {
 
     /// The matches from position `from` on, in the order they were found, and whether the search had finished before
     /// they were read (so there is nothing more to come).
-    pub fn matches_from(&self, from: usize) -> (Vec<u32>, bool) {
+    pub fn matches_from(&self, from: usize) -> (Vec<(u32, String)>, bool) {
         let finished = self.finished.load(Ordering::Acquire);
         let m = self.matches.lock().unwrap();
         (m.get(from..).unwrap_or(&[]).to_vec(), finished)
@@ -145,48 +147,86 @@ fn is_text(k: u8, name: &str) -> bool {
             .is_some_and(|(_, e)| EXTRA_TEXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// Does the file at `path` contain every term? Unreadable and binary files do not.
-fn file_has_all(path: &str, terms: &[Term]) -> bool {
-    let Ok(f) = std::fs::File::open(path) else {
-        return false;
-    };
+/// The line holding the first term, if the file at `path` contains every term. Unreadable and binary files do not.
+fn file_has_all(path: &str, terms: &[Term]) -> Option<String> {
+    let f = std::fs::File::open(path).ok()?;
     let mut data = Vec::new();
-    if f.take(MAX_BYTES).read_to_end(&mut data).is_err() {
-        return false;
-    }
-    contains_all(&data, terms)
+    f.take(MAX_BYTES).read_to_end(&mut data).ok()?;
+    find_all(&data, terms)
 }
 
-fn contains_all(data: &[u8], terms: &[Term]) -> bool {
-    let text: Vec<u8> = match data {
+fn find_all(data: &[u8], terms: &[Term]) -> Option<String> {
+    // `orig` is the text as written, `text` its lower-case copy; both have the same lines
+    let (orig, text): (Cow<[u8]>, Vec<u8>) = match data {
         [0xFF, 0xFE, rest @ ..] => decode16(rest, u16::from_le_bytes),
         [0xFE, 0xFF, rest @ ..] => decode16(rest, u16::from_be_bytes),
         _ => {
             let data = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
             if data[..data.len().min(4096)].contains(&0) {
-                return false; // binary
+                return None; // binary
             }
             if terms.iter().all(|t| t.ascii) {
-                data.to_ascii_lowercase()
+                (Cow::Borrowed(data), data.to_ascii_lowercase())
             } else {
-                String::from_utf8_lossy(data).to_lowercase().into_bytes()
+                let s = String::from_utf8_lossy(data);
+                let lower = s.to_lowercase().into_bytes();
+                (Cow::Owned(s.into_owned().into_bytes()), lower)
             }
         }
     };
-    terms
-        .iter()
-        .all(|t| memchr::memmem::find(&text, &t.bytes).is_some())
+    let mut first = 0;
+    for (i, t) in terms.iter().enumerate() {
+        let at = memchr::memmem::find(&text, &t.bytes)?;
+        if i == 0 {
+            first = at;
+        }
+    }
+    let line_no = memchr::memchr_iter(10, &text[..first]).count(); // 10 = line feed
+    let line = orig.split(|&b| b == 10).nth(line_no).unwrap_or_default();
+    Some(snippet(&String::from_utf8_lossy(line), &terms[0]))
 }
 
-/// UTF-16 text as lower-case UTF-8.
-fn decode16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Vec<u8> {
+const SNIPPET_CHARS: usize = 200;
+
+/// A line shortened to a window around the term, with surrounding space removed.
+fn snippet(line: &str, term: &Term) -> String {
+    let line = line.trim();
+    if line.chars().count() <= SNIPPET_CHARS {
+        return line.to_string();
+    }
+    let lower = line.to_lowercase();
+    let before = lower
+        .find(&*String::from_utf8_lossy(&term.bytes))
+        .map_or(0, |b| lower[..b].chars().count());
+    let start = before.saturating_sub(SNIPPET_CHARS / 4);
+    let cut: String = line.chars().skip(start).take(SNIPPET_CHARS).collect();
+    format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        cut.trim(),
+        if start + SNIPPET_CHARS < line.chars().count() {
+            "…"
+        } else {
+            ""
+        }
+    )
+}
+
+/// UTF-16 text, as written and as lower-case UTF-8.
+fn decode16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> (Cow<'static, [u8]>, Vec<u8>) {
     let units: Vec<u16> = bytes.chunks_exact(2).map(|c| unit([c[0], c[1]])).collect();
-    String::from_utf16_lossy(&units).to_lowercase().into_bytes()
+    let s = String::from_utf16_lossy(&units);
+    let lower = s.to_lowercase().into_bytes();
+    (Cow::Owned(s.into_bytes()), lower)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contains_all(data: &[u8], terms: &[Term]) -> bool {
+        find_all(data, terms).is_some()
+    }
 
     fn terms(t: &[&str]) -> Vec<Term> {
         t.iter()
@@ -234,6 +274,34 @@ mod tests {
         let mut with_bom = vec![0xEF, 0xBB, 0xBF];
         with_bom.extend(b"needle");
         assert!(contains_all(&with_bom, &terms(&["needle"])));
+    }
+
+    #[test]
+    fn the_snippet_is_the_line_with_the_first_text() {
+        let t = terms(&["needle", "alpha"]);
+        let found = |d: &str| find_all(d.as_bytes(), &t);
+        assert_eq!(
+            found("alpha first\r\n  The NEEDLE is here \r\nend").as_deref(),
+            Some("The NEEDLE is here"),
+            "as written, trimmed, without the line break"
+        );
+        assert_eq!(found("only alpha"), None);
+        assert_eq!(
+            find_all("Crème\nÉCOLE Brûlée".as_bytes(), &terms(&["école"])).as_deref(),
+            Some("ÉCOLE Brûlée")
+        );
+        let long = format!("{} needle {} alpha", "x".repeat(500), "y".repeat(500));
+        let s = found(&long).unwrap();
+        assert!(s.contains("needle") && s.starts_with('…') && s.ends_with('…'));
+        assert!(s.chars().count() <= SNIPPET_CHARS + 2, "{}", s.len());
+        let mut u16le = vec![0xFF, 0xFE];
+        for u in "x\nHello World".encode_utf16() {
+            u16le.extend(u.to_le_bytes());
+        }
+        assert_eq!(
+            find_all(&u16le, &terms(&["world"])).as_deref(),
+            Some("Hello World")
+        );
     }
 
     #[test]
@@ -355,7 +423,12 @@ mod tests {
         }
         let (m, done) = job.matches_from(0);
         assert!(done);
-        let mut names: Vec<String> = m.iter().map(|&g| gen.name(g).to_string()).collect();
+        let mut names: Vec<String> = m.iter().map(|(g, _)| gen.name(*g).to_string()).collect();
+        assert!(
+            m.iter()
+                .all(|(_, line)| line.to_lowercase().contains("needle")),
+            "{m:?}"
+        );
         names.sort();
         assert_eq!(
             names,

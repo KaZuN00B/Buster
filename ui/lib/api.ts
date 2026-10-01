@@ -13,7 +13,7 @@ export type Status =
   | { state: 'rebaselining'; reason: string }
   | { state: 'error'; message: string };
 
-export type Row = { name: string; path: string; size: number; modified: number; isDir: boolean; kind: number };
+export type Row = { name: string; path: string; size: number; modified: number; isDir: boolean; kind: number; /** search inside files: the line where the text was found */ snippet?: string };
 export type SortKey = 'none' | 'name' | 'path' | 'size' | 'modified' | 'relevance';
 export type SearchReply = { seq: number; rows: Row[]; known: number; complete: boolean; elapsedMs: number; problem?: string | null };
 export type AppInfo = { name: string; version: string; elevated: boolean };

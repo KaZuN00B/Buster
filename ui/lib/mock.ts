@@ -23,6 +23,7 @@ const rowAt = (i: number): Row => {
 };
 
 let current: number[] = [];
+const snip = (i: number): Row => ({ ...rowAt(i), snippet: `...the needle is on line ${(i % 90) + 1} of this file...` });
 const MOCK_VOLUMES: VolumeInfo[] = [
   { letter: 'C:', label: 'Windows', fs: 'NTFS', kind: 'fixed', method: 'mft', state: 'ready', files: 187_000, message: '' },
   { letter: 'D:', label: 'Data', fs: 'exFAT', kind: 'fixed', method: 'walk', state: 'ready', files: 10_500, message: '' },
@@ -47,6 +48,7 @@ function record(what: string, data: unknown) {
 }
 const listeners: { count: ((c: { seq: number; total: number }) => void)[]; content: ((p: ContentProgress) => void)[] } = { count: [], content: [] };
 let mockContentOn = false;
+let mockSnippets = false; // the current result is a content search
 /** A probe runs searches that must not announce counts for the real search. */
 let probing = false;
 
@@ -113,6 +115,7 @@ export const mock = {
         if (!mockContentOn) return { seq: ++seq, rows: [], known: 0, complete: true, elapsedMs: 0, problem: 'searching inside files is off. Turn it on in Settings, General' };
         const found = ids.filter((_, k) => k % 4 === 0).slice(0, 9);
         current = found;
+        mockSnippets = true;
         const s = ++seq;
         const total = ids.length;
         const step = (matches: number, searched: number, finished: boolean, delay: number) =>
@@ -122,13 +125,14 @@ export const mock = {
           }, delay);
         step(Math.min(5, found.length), Math.floor(total / 2), false, 150);
         step(found.length, total, true, 350);
-        return { seq: s, rows: found.slice(0, 2).map(rowAt), known: Math.min(2, found.length), complete: false, elapsedMs: 1 };
+        return { seq: s, rows: found.slice(0, 2).map(snip), known: Math.min(2, found.length), complete: false, elapsedMs: 1 };
       }
       if (sort === 'name') ids.sort((a, b) => rowAt(a).name.localeCompare(rowAt(b).name));
       if (sort === 'size') ids.sort((a, b) => rowAt(a).size - rowAt(b).size);
       if (sort === 'modified') ids.sort((a, b) => rowAt(a).modified - rowAt(b).modified);
       if (desc) ids.reverse();
       current = ids;
+      mockSnippets = false;
       seq++;
       const s = seq;
       if (!probing) setTimeout(() => listeners.count.forEach((f) => f({ seq: s, total: ids.length })), 30);
@@ -136,7 +140,7 @@ export const mock = {
     },
     page: async (s: number, offset: number): Promise<Row[]> => {
       if (s !== seq) throw 'stale';
-      return current.slice(offset, offset + 100).map(rowAt);
+      return current.slice(offset, offset + 100).map(mockSnippets ? snip : rowAt);
     },
     extensionStats: async (): Promise<ExtStat[]> => {
       const m = new Map<string, ExtStat>();

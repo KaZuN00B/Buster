@@ -111,6 +111,11 @@ export function ListView(
                     <div className="name">
                       <KindIcon kind={r.kind} size={p.smallIcons} />
                       <span title={r.name}>{r.name}</span>
+                      {r.snippet && (
+                        <span className="snip" title={r.snippet}>
+                          {r.snippet}
+                        </span>
+                      )}
                     </div>
                     {p.columns.path && (
                       <div className="path" title={r.path}>

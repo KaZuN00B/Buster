@@ -100,7 +100,7 @@ Buster normally matches names and paths. With **Settings → General → Search 
 
 How it works, and what to expect:
 
-- Buster reads the files from the disk while the search runs, a few at a time. Results appear as they are found, the status bar shows how many files have been read, and **Stop** ends the search with what was found so far. Nothing is stored and nothing needs keeping up to date, but it takes seconds rather than milliseconds.
+- Buster reads the files from the disk while the search runs, a few at a time. Results appear as they are found, the status bar shows how many files have been read, and **Stop** ends the search with what was found so far. Each hit shows the line where the text was found, next to the name (hover to read it whole). Nothing is stored and nothing needs keeping up to date, but it takes seconds rather than milliseconds.
 - The rest of your search narrows which files are read, so make it as specific as you can: `content:invoice kind:code in:projects modified:1y` reads far fewer files than `content:invoice` alone. A search that finds nothing by name still reads every candidate.
 - By default it reads text and code files up to 2 MB (the same kinds as the Text and code type, plus CSV, SVG, logs and similar). Name a type yourself (`ext:docx`, the Type menu) to read other extensions; a file that looks binary is always skipped, and so are Word, PDF and Excel files, which are not plain text.
 - Folders that hold packages, caches and system files (`node_modules`, `.git`, `.cargo`, `site-packages`, `AppData`, `Windows`, `Program Files` and similar) are not read, unless your search names a folder (`in:`, or a path with a backslash).

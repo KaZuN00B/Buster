@@ -1113,6 +1113,9 @@ pub struct Row {
     pub is_dir: bool,
     /// `buster_core::kind` code, for icons.
     pub kind: u8,
+    /// Search inside files: the line where the text was found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
 }
 
 const SORT_CAP: usize = 1_000_000;
@@ -1209,6 +1212,8 @@ pub struct Session {
     ranked: Vec<u64>,
     /// Content mode: the background search that feeds `ids`.
     job: Option<Arc<ContentJob>>,
+    /// Content mode: the matching line of each id, in the same order.
+    snippets: Vec<String>,
 }
 
 impl Drop for Session {
@@ -1276,6 +1281,7 @@ impl Session {
             sorted_upto: 0,
             ranked: Vec::new(),
             job,
+            snippets: Vec::new(),
         };
         match mode {
             Mode::Content => s.sync(),
@@ -1315,7 +1321,10 @@ impl Session {
     fn sync(&mut self) {
         if let Some(j) = &self.job {
             let (new, finished) = j.matches_from(self.ids.len());
-            self.ids.extend(new);
+            for (id, line) in new {
+                self.ids.push(id);
+                self.snippets.push(line);
+            }
             self.complete = finished;
         }
     }
@@ -1422,15 +1431,17 @@ impl Session {
         let g = &self.gen;
         self.ids
             .iter()
+            .enumerate()
             .skip(offset)
             .take(limit)
-            .map(|&i| Row {
+            .map(|(pos, &i)| Row {
                 name: g.name(i).to_string(),
                 path: g.path(i),
                 size: g.size(i),
                 modified: filetime_to_unix_ms(g.mtime(i)),
                 is_dir: g.is_dir(i),
                 kind: g.kind(i),
+                snippet: self.snippets.get(pos).cloned(),
             })
             .collect()
     }
