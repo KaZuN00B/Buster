@@ -498,6 +498,33 @@ fn shell_menu(
     buster_thumb::show_shell_menu(&paths, extended, allow)
 }
 
+/// Drag the chosen results out of the window into another program or folder. Runs the shell's drag loop on the main
+/// thread (OLE needs it) and returns when the mouse button is released. Moving is only offered when the user allowed
+/// changes to files; copy and link always are.
+#[tauri::command(async)]
+fn drag_out(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    seq: u64,
+    positions: Vec<u32>,
+) -> Result<bool, String> {
+    let paths: Vec<String> = paths_of(&state, seq, &positions)?
+        .into_iter()
+        .filter(|p| std::fs::symlink_metadata(p).is_ok())
+        .collect();
+    if paths.is_empty() {
+        return Err("That file no longer exists".into());
+    }
+    let allow_move = state.settings.lock().unwrap().general.native_changes;
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(buster_thumb::drag_files(&paths, allow_move));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv()
+        .map_err(|_| "the drag ended unexpectedly".to_string())?
+}
+
 /// Show the item in Explorer. The path always comes from the backend session, never from the frontend.
 #[tauri::command]
 fn reveal(state: State<'_, AppState>, seq: u64, pos: u32) -> Result<(), String> {
@@ -1398,6 +1425,7 @@ fn main() {
             reveal,
             open_item,
             shell_menu,
+            drag_out,
             actions::run_action,
             changes::rename_item,
             changes::trash_items,

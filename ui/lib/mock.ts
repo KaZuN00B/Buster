@@ -193,6 +193,7 @@ export const mock = {
     stopContent: async () => void record('stopcontent', {}),
     renameItem: async (seq: number, pos: number, name: string) => (record('rename', { seq, pos, name }), name),
     trashItems: async (seq: number, positions: number[]) => (record('trash', { seq, positions }), { trashed: positions.length, failed: [] as string[] }),
+    dragOut: async (seq: number, positions: number[]) => (record('dragout', { seq, positions }), true),
     runAction: async (seq: number, positions: number[], id: string) => (record('runaction', { seq, positions, id }), positions.length),
     libraryList: async (): Promise<Library> => structuredClone(mockLib),
     libraryOpen: async (kind: 'pinned' | 'recent', index: number, action: 'open' | 'reveal') => {

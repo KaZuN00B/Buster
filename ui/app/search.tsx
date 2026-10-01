@@ -542,6 +542,12 @@ export function SearchScreen({ status }: { status: Status }) {
       .then((n) => notify(`Started ${name}${n > 1 ? ` for ${formatInt(n)} files` : ''}.`))
       .catch((e) => notify(String(e) === 'stale' ? 'Search again, then run the action.' : String(e)));
   };
+  /** Dragging a row: the chosen rows if it is one of them, else just that row. The shell runs the drag. */
+  const doDrag = (i: number) => {
+    const pos = picked.has(i) ? [...picked] : [i];
+    if (!picked.has(i)) (setPicked(new Set([i])), setSel(i), (anchor.current = i));
+    api.dragOut(seqRef.current, pos).catch((e) => notify(String(e) === 'stale' ? 'Search again, then drag.' : String(e)));
+  };
   const askRename = (pos: number) => {
     const r = rowAt(pos);
     if (r) setChange({ kind: 'rename', pos, name: r.name });
@@ -641,6 +647,7 @@ export function SearchScreen({ status }: { status: Status }) {
     onOpen: (i: number) => act('open', i),
     onReveal: (i: number) => act('reveal', i),
     onCopy: copy,
+    onDrag: doDrag,
     bindScroll: (fn: (i: number) => void, cols: number) => {
       scrollFn.current = fn;
       colsRef.current = cols;

@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- **Drag files out of the results** into Explorer, a mail, a chat or any program that accepts files (list and thumbnail views). Dragging a chosen row takes all chosen rows; dragging another row takes just that one. Copy and link are always offered; move only when "Rename and delete files" is on. Items from different folders: only those in the first item's folder are dragged when Windows cannot combine them.
 - **Rename and delete from results** (off by default; Settings, General, "Rename and delete files"). Right-click, Rename (F2) and Delete (Ctrl+Delete, to the Recycle Bin after a confirmation, up to 200 items). Rename keeps the folder and never replaces an existing item. The old "Delete and rename in the Windows menu" switch is this same setting.
 
 ### Fixed

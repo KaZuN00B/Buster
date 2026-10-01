@@ -37,6 +37,10 @@ cargo run --release -p buster-walk --example walkbench -- "C:\Windows" 8
 
 # Cold start, then a warm start from the saved index (writes and deletes its own index file)
 cargo run --release -p buster-engine --example restart
+
+# Drag-out: opens a small drop-target window, presses the mouse on it (the pointer moves for about a second) and drags a
+# temp file out of Buster's code onto it. Prints OK when the window received the file as a real file drop.
+cargo run -p buster-thumb --example drag_selftest
 ```
 
 `verify` on a live system drive shows a few dozen differences from files created or deleted while it ran; on a quiet scratch volume the difference should be zero.

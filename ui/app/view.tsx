@@ -41,6 +41,8 @@ export type ViewProps = {
   onOpen: (i: number) => void;
   onReveal: (i: number) => void;
   onCopy: (i: number) => void;
+  /** The mouse was dragged from this row: start dragging the chosen files out of the window. */
+  onDrag: (i: number) => void;
   /** Lets the parent scroll the selection into view for keyboard navigation. */
   bindScroll: (fn: (i: number) => void, cols: number) => void;
 };
@@ -105,6 +107,8 @@ export function ListView(
                 onClick={(e) => p.onSelect(it.index, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey })}
                 onContextMenu={(e) => (e.preventDefault(), p.onMenu(it.index, e.clientX, e.clientY))}
                 onDoubleClick={() => p.onOpen(it.index)}
+                draggable={!!r}
+                onDragStart={(e) => (e.preventDefault(), p.onDrag(it.index))}
               >
                 {r ? (
                   <>
@@ -200,6 +204,8 @@ export function GridView(p: ViewProps & { thumb: number }) {
                   onClick={(e) => p.onSelect(i, { ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey })}
                   onContextMenu={(e) => (e.preventDefault(), p.onMenu(i, e.clientX, e.clientY))}
                   onDoubleClick={() => p.onOpen(i)}
+                  draggable={!!r}
+                  onDragStart={(e) => (e.preventDefault(), p.onDrag(i))}
                 >
                   <div className="thumb" style={{ width: p.thumb, height: p.thumb }}>
                     {r ? <Thumb seq={p.seq} index={i} px={p.thumb} kind={r.kind} /> : null}

@@ -159,6 +159,7 @@ All filters combine with each other and with your search text.
 | Windows menu | Right-click, **Windows menu…**, or Shift + F10 (or the Menu key) on the chosen rows: the same menu Explorer shows (Open with, Send to, Properties, and entries from programs such as 7-Zip). Delete, Cut, Rename and Create shortcut are hidden unless you turn on Settings, General, **Rename and delete files** |
 | Rename or delete (opt-in) | With Settings, General, **Rename and delete files** on: right-click, **Rename** (F2) or **Delete** (Ctrl + Delete). Delete moves the chosen items to the Recycle Bin after you confirm. A folder goes with everything inside it |
 | Run your own action | Right-click, then the action's name. Actions are made in Settings, **Actions** (see below) |
+| Drag files out | Press on a result and drag it into Explorer, an email, a chat or any program that takes files. If several results are chosen and you drag one of them, all of them go. Dropping copies the file (or links it); moving is only offered when Settings, General, **Rename and delete files** is on. Results from different folders: only those in the first chosen result's folder travel together when Windows cannot combine them |
 | Pin a file or folder | Right-click, or the Pin button on the selection bar. Pinned items live under Tools, Pinned and recent files |
 | Export every result | The Export button: copy or save all results (up to 200,000) as paths or as a CSV file |
 

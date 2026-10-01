@@ -1,7 +1,9 @@
 //! Thumbnails from the Windows shell: the same thumbnail providers Explorer uses (images, video, PDF and Office
 //! when their handlers are installed). Falls back to the file-type icon. Output is a PNG.
 
+mod dragout;
 mod shellmenu;
+pub use dragout::drag_files;
 pub use shellmenu::show_shell_menu;
 use std::ffi::c_void;
 use windows::core::HSTRING;
