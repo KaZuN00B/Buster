@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-10-01
+
 ### Added
 - The searched text is highlighted in the line shown for each content hit.
 - **Drag files out of the results** into Explorer, a mail, a chat or any program that accepts files (list and thumbnail views). Dragging a chosen row takes all chosen rows; dragging another row takes just that one. Copy and link are always offered; move only when "Rename and delete files" is on. Items from different folders: only those in the first item's folder are dragged when Windows cannot combine them.
@@ -118,7 +120,8 @@ First public preview.
 - The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
 - Drives other than fixed NTFS are walked, not read from a file table, so very large ones index more slowly.
 
-[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/KaZuN00B/Buster/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/KaZuN00B/Buster/compare/v0.2.0...v0.4.0
 [0.2.0]: https://github.com/KaZuN00B/Buster/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/KaZuN00B/Buster/compare/v0.1.0...v0.1.1
