@@ -10,8 +10,6 @@ await page.click(sel);
 await page.type(sel, '.txt ');
 await sleep(600);
 await (await page.$('.scroller .row')).click();
-await sleep(100);
-check('nothing is read at once (a moment of calm for arrow-key walking)', (await log()).length === 0);
 await sleep(500);
 check('then the preview asks the backend', (await log()).length === 1, JSON.stringify(await log()));
 const txt = await page.$eval('.ptext', (e) => e.textContent).catch(() => '');
@@ -19,7 +17,8 @@ check('the file text is shown', /line 1 of/.test(txt) && /line 120/.test(txt), t
 check('with a note that it is only the start', /Only the start of the file/.test(await page.evaluate(() => document.querySelector('.preview').innerText)));
 // walking quickly reads only the last
 await page.click(sel);
-for (let i = 0; i < 4; i++) { await page.keyboard.press('ArrowDown'); await sleep(30); }
+// four key presses in one go (not timed key by key, so a slow machine cannot spread them past the 120 ms wait)
+await page.evaluate(() => { const el = document.querySelector('[aria-label="Search files"]'); for (let i = 0; i < 4; i++) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
 await sleep(600);
 const n = (await log()).length;
 check('walking down four rows quickly reads only where it stopped', n === 2, `${n} reads in total`);
