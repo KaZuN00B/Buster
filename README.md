@@ -222,8 +222,9 @@ Open **Tools > Settings** (Ctrl + ,). Options are saved immediately to `%APPDATA
 | `hiddenFilters` | built-in filter buttons to hide, for example `["apps"]` |
 | `customTypes` | your own types, for example `{ "name": "Ebooks", "extensions": ["epub", "mobi"] }` |
 | `actions` | your own programs for the right-click menu: `{ "name": "Edit in VS Code", "program": "code", "args": "-g {path}:{line}" }` (placeholders `{path}` `{name}` `{dir}` `{line}`) |
-| `general` | start with Windows, tray and shortcut behavior, remembered searches, `contentSearch` (search inside files), `nativeChanges` (rename and delete) |
-| `indexing`, `drives` | what to index and leave out, which drives are read |
+| `general` | start with Windows, tray and shortcut behavior, remembered searches, `contentSearch` (search inside files) with `contentMaxMb` (largest file read, 1 to 64), `contentExts` (extra text extensions) and `contentNoise` (also search caches and packages), `nativeChanges` (rename and delete) |
+| `sizeUnits`, `dateStyle`, `uiScale`, `doubleClick` | `binary` or `decimal` sizes; `full`, `short` or `relative` dates; window scale 80 to 200 (percent); `open` or `reveal` on double click |
+| `indexing`, `drives` | what to index and leave out (`mode`, `include`, `exclude`, `skipSystem`, `skipAppData`, `skipDev`, `skipNames`), which drives are read |
 
 ## Security and privacy
 

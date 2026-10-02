@@ -85,6 +85,8 @@ pub struct Indexing {
     pub skip_app_data: bool,
     /// Leave out `node_modules`, `.git`, `__pycache__` and `.cache` folders.
     pub skip_dev: bool,
+    /// More folder or file names to leave out wherever they are (`target`, `.venv`, `Thumbs.db`), ignoring case.
+    pub skip_names: Vec<String>,
 }
 
 impl Default for Indexing {
@@ -96,6 +98,7 @@ impl Default for Indexing {
             skip_system: false,
             skip_app_data: false,
             skip_dev: false,
+            skip_names: Vec::new(),
         }
     }
 }
@@ -122,6 +125,12 @@ pub struct General {
     pub native_changes: bool,
     /// Allow searching inside text files (`content:`): files are read from the disk while a search runs. Off by default.
     pub content_search: bool,
+    /// Largest file a search inside files reads, in MB (1 to 64). Bigger files are skipped.
+    pub content_max_mb: u32,
+    /// More extensions to treat as text when searching inside files (`log`, `cfg`), without dots.
+    pub content_exts: Vec<String>,
+    /// Also search inside caches, package folders and system folders, which a search inside files leaves out by default.
+    pub content_noise: bool,
 }
 
 impl Default for General {
@@ -136,6 +145,9 @@ impl Default for General {
             remember_searches: true,
             native_changes: false,
             content_search: false,
+            content_max_mb: 2,
+            content_exts: Vec::new(),
+            content_noise: false,
         }
     }
 }
@@ -230,6 +242,14 @@ pub struct Settings {
     pub hidden_filters: Vec<String>,
     pub custom_types: Vec<CustomType>,
     pub actions: Vec<CustomAction>,
+    /// `binary` (1 KB = 1024 bytes) or `decimal` (1 kB = 1000 bytes).
+    pub size_units: String,
+    /// `full` (date and time), `short` (date only) or `relative` ("3 days ago").
+    pub date_style: String,
+    /// Size of everything in the main window, in percent (80 to 200).
+    pub ui_scale: u32,
+    /// What a double click on a result does: `open` or `reveal` (show it in Explorer).
+    pub double_click: String,
     pub drives: Drives,
     pub indexing: Indexing,
     pub general: General,
@@ -254,6 +274,10 @@ impl Default for Settings {
             hidden_filters: Vec::new(),
             custom_types: Vec::new(),
             actions: Vec::new(),
+            size_units: "binary".into(),
+            date_style: "full".into(),
+            ui_scale: 100,
+            double_click: "open".into(),
             drives: Drives::default(),
             indexing: Indexing::default(),
             general: General::default(),
@@ -269,6 +293,41 @@ fn simple_id(s: &str) -> bool {
         && s.len() <= 32
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Extensions as the engine wants them: no dots or stars, lower case, letters, digits and `_-+~`, at most 16 characters.
+fn clean_exts(v: &[String]) -> Vec<String> {
+    let mut exts: Vec<String> = v
+        .iter()
+        .map(|e| e.trim().trim_start_matches(['.', '*']).to_ascii_lowercase())
+        .filter(|e| {
+            !e.is_empty()
+                && e.len() <= 16
+                && e.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-+~".contains(c))
+        })
+        .collect();
+    exts.sort();
+    exts.dedup();
+    exts.truncate(MAX_EXTS);
+    exts
+}
+
+/// Names to leave out: no path separators or wildcard characters, at most 64 characters, no duplicates (ignoring case).
+fn clean_names(v: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    v.iter()
+        .map(|n| n.trim().to_string())
+        .filter(|n| {
+            !n.is_empty()
+                && n.chars().count() <= 64
+                && !n
+                    .chars()
+                    .any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
+        })
+        .filter(|n| seen.insert(n.to_lowercase()))
+        .take(50)
+        .collect()
 }
 
 impl Settings {
@@ -313,20 +372,7 @@ impl Settings {
                     t.id.push('x');
                 }
             }
-            let mut exts: Vec<String> = t
-                .extensions
-                .iter()
-                .map(|e| e.trim().trim_start_matches(['.', '*']).to_ascii_lowercase())
-                .filter(|e| {
-                    !e.is_empty()
-                        && e.len() <= 16
-                        && e.chars()
-                            .all(|c| c.is_ascii_alphanumeric() || "_-+~".contains(c))
-                })
-                .collect();
-            exts.sort();
-            exts.dedup();
-            exts.truncate(MAX_EXTS);
+            let exts = clean_exts(&t.extensions);
             if exts.is_empty() {
                 continue;
             }
@@ -337,6 +383,19 @@ impl Settings {
             }
         }
         self.custom_types = types;
+        if !["binary", "decimal"].contains(&self.size_units.as_str()) {
+            self.size_units = d.size_units.clone();
+        }
+        if !["full", "short", "relative"].contains(&self.date_style.as_str()) {
+            self.date_style = d.date_style.clone();
+        }
+        self.ui_scale = self.ui_scale.clamp(80, 200);
+        if !["open", "reveal"].contains(&self.double_click.as_str()) {
+            self.double_click = d.double_click.clone();
+        }
+        self.indexing.skip_names = clean_names(&self.indexing.skip_names);
+        self.general.content_max_mb = self.general.content_max_mb.clamp(1, 64);
+        self.general.content_exts = clean_exts(&self.general.content_exts);
         let line = |s: &str, max: usize| -> String {
             let s: String = s.chars().filter(|c| !c.is_control()).take(max).collect();
             s.trim().to_string()
@@ -447,6 +506,7 @@ impl Settings {
         if i.skip_app_data {
             skip_names.push("appdata".into());
         }
+        skip_names.extend(i.skip_names.iter().cloned());
         ScopeRules {
             include: if i.mode == "folders" {
                 i.include.clone()
@@ -711,6 +771,60 @@ mod tests {
         ];
         assert_eq!(s.sanitize().drives.excluded, vec!["D", "E"]);
         assert!(Settings::default().drives.removable && !Settings::default().drives.network);
+    }
+
+    #[test]
+    fn display_and_content_options_are_cleaned() {
+        let mut s = Settings {
+            size_units: "pounds".into(),
+            date_style: "".into(),
+            ui_scale: 500,
+            double_click: "explode".into(),
+            ..Default::default()
+        };
+        s.general.content_max_mb = 0;
+        s.general.content_exts = vec![
+            " .LOG ".into(),
+            "*.cfg".into(),
+            "cfg".into(),
+            "bad ext".into(),
+            String::new(),
+        ];
+        s.indexing.skip_names = vec![
+            " target ".into(),
+            "TARGET".into(),
+            r"a\b".into(),
+            "x*".into(),
+            ".venv".into(),
+            String::new(),
+        ];
+        let s = s.sanitize();
+        assert_eq!(
+            (
+                s.size_units.as_str(),
+                s.date_style.as_str(),
+                s.ui_scale,
+                s.double_click.as_str()
+            ),
+            ("binary", "full", 200, "open")
+        );
+        assert_eq!(s.general.content_max_mb, 1);
+        assert_eq!(s.general.content_exts, ["cfg", "log"]);
+        assert_eq!(s.indexing.skip_names, ["target", ".venv"]);
+        let mut big = Settings::default();
+        big.general.content_max_mb = 5000;
+        big.ui_scale = 10;
+        let big = big.sanitize();
+        assert_eq!((big.general.content_max_mb, big.ui_scale), (64, 80));
+        let mut r = Settings::default();
+        r.indexing.skip_names = vec!["target".into()];
+        assert!(
+            r.sanitize()
+                .scope_rules()
+                .skip_names
+                .contains(&"target".to_string()),
+            "the rules carry the names"
+        );
     }
 
     #[test]

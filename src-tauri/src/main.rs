@@ -128,8 +128,17 @@ fn search(
     let seq = state.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let t = std::time::Instant::now();
     let limit = (limit as usize).clamp(1, MAX_PAGE);
+    let content_options = {
+        let g = &state.settings.lock().unwrap().general;
+        buster_engine::ContentOptions {
+            max_bytes: u64::from(g.content_max_mb) * 1024 * 1024,
+            extra_exts: g.content_exts.clone(),
+            noise: g.content_noise,
+        }
+    };
     let filters = Filters {
         content: clean_content(&filters.content),
+        content_options,
         ..filters
     };
     if !filters.content.is_empty() && !state.settings.lock().unwrap().general.content_search {
@@ -686,8 +695,16 @@ fn finish_setup(
         .engine
         .begin(drive_config(&clean), clean.scope_rules());
     let _ = register_hotkey(&app, &clean.general.hotkey);
+    apply_zoom(&app, clean.ui_scale);
     let _ = app.emit("settings-changed", &clean);
     Ok(clean)
+}
+
+/// Scale the main window's content (Settings, View, Size of the text and buttons).
+fn apply_zoom(app: &AppHandle, percent: u32) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.set_zoom(f64::from(percent) / 100.0);
+    }
 }
 
 /// Create or remove the sign-in task. Separate from `set_settings` so a failure can be shown to the user.
@@ -1386,6 +1403,10 @@ fn main() {
                 }
             }
 
+            apply_zoom(
+                app.handle(),
+                app.state::<AppState>().settings.lock().unwrap().ui_scale,
+            );
             if let Some(w) = app.get_webview_window("main") {
                 let _ = window_vibrancy::apply_mica(&w, None); // Windows 11 only; silently plain on older builds
                                                                // the window is created hidden so a start at sign-in never flashes it

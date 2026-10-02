@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- **More settings.** Settings, View: the size of the text and buttons (80 to 200 %), file sizes in binary (KB) or decimal (kB) units, dates as date and time, date only or relative, and what a double click does (open, or show in Explorer). Settings, Indexing: "Never index these names" (folders or files such as `target`, `.venv`, `Thumbs.db`, anywhere). Settings, General, with Search inside files on: the largest file to read (1 to 64 MB, was fixed at 2 MB), more file extensions to read as text, and whether to search caches, packages and system folders too.
+
+### Fixed
+- Leaving out a whole drive, a whole user folder (`C:\Users\you`) or a folder that holds Documents, Downloads and so on now asks for confirmation. One click on "Leave out" in "What fills the index" could hide every personal file from every search.
+
 ## [0.6.1] - 2026-10-02
 
 ### Added

@@ -12,8 +12,29 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Largest file that is read (the start of a bigger file is not searched: it is skipped).
+/// Largest file that is read by default (a bigger file is skipped).
 pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// What a search inside files reads; the defaults are the safe ones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContentOptions {
+    /// Largest file that is read, in bytes.
+    pub max_bytes: u64,
+    /// Extensions (lower case, no dot) read as text in addition to the built-in ones.
+    pub extra_exts: Vec<String>,
+    /// Also read inside caches, package folders and system folders.
+    pub noise: bool,
+}
+
+impl Default for ContentOptions {
+    fn default() -> Self {
+        ContentOptions {
+            max_bytes: MAX_BYTES,
+            extra_exts: Vec::new(),
+            noise: false,
+        }
+    }
+}
 /// How many files are read at the same time.
 const THREADS: usize = 4;
 
@@ -73,7 +94,12 @@ struct Term {
 
 impl ContentJob {
     /// Start reading `candidates` (global ids of `gen`) for files that contain all of `texts`.
-    pub fn start(gen: Arc<Generation>, candidates: Vec<u32>, texts: &[String]) -> Arc<ContentJob> {
+    pub fn start(
+        gen: Arc<Generation>,
+        candidates: Vec<u32>,
+        texts: &[String],
+        max_bytes: u64,
+    ) -> Arc<ContentJob> {
         let job = Arc::new(ContentJob {
             total: candidates.len(),
             searched: AtomicUsize::new(0),
@@ -100,7 +126,7 @@ impl ContentJob {
                             if me.cancelled.load(Ordering::Relaxed) {
                                 return;
                             }
-                            if let Some(hit) = file_has_all(&gen.path(g), &terms) {
+                            if let Some(hit) = file_has_all(&gen.path(g), &terms, max_bytes) {
                                 me.matches.lock().unwrap().push((g, hit));
                             }
                             me.searched.fetch_add(1, Ordering::Relaxed);
@@ -143,15 +169,20 @@ pub const NOT_LOCAL: u32 = 0x1000 | 0x40000 | 0x400000;
 
 /// Files the index lists that are worth reading: not folders, not empty, not too big, not cloud-only, and text unless the
 /// query chose a type.
-pub fn candidates(gen: &Generation, ids: Vec<u32>, any_type: bool) -> Vec<u32> {
+pub fn candidates(
+    gen: &Generation,
+    ids: Vec<u32>,
+    any_type: bool,
+    opts: &ContentOptions,
+) -> Vec<u32> {
     ids.into_iter()
         .filter(|&g| {
             let size = gen.size(g);
             !gen.is_dir(g)
                 && size > 0
-                && size <= MAX_BYTES
+                && size <= opts.max_bytes
                 && gen.attrs(g) & NOT_LOCAL == 0
-                && (any_type || is_text(gen.kind(g), &gen.name(g)))
+                && (any_type || is_text(gen.kind(g), &gen.name(g), &opts.extra_exts))
         })
         .collect()
 }
@@ -200,18 +231,19 @@ pub fn read_preview(path: &str, max: usize) -> Option<(String, bool)> {
     Some((text, truncated))
 }
 
-fn is_text(k: u8, name: &str) -> bool {
+fn is_text(k: u8, name: &str, extra: &[String]) -> bool {
     k == kind::TEXT
-        || name
-            .rsplit_once('.')
-            .is_some_and(|(_, e)| EXTRA_TEXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        || name.rsplit_once('.').is_some_and(|(_, e)| {
+            EXTRA_TEXT.iter().any(|x| e.eq_ignore_ascii_case(x))
+                || extra.iter().any(|x| e.eq_ignore_ascii_case(x))
+        })
 }
 
 /// The line holding the first term, if the file at `path` contains every term. Unreadable and binary files do not.
-fn file_has_all(path: &str, terms: &[Term]) -> Option<Hit> {
+fn file_has_all(path: &str, terms: &[Term], max_bytes: u64) -> Option<Hit> {
     let f = std::fs::File::open(path).ok()?;
     let mut data = Vec::new();
-    f.take(MAX_BYTES).read_to_end(&mut data).ok()?;
+    f.take(max_bytes).read_to_end(&mut data).ok()?;
     find_all(&data, terms)
 }
 
@@ -538,22 +570,24 @@ mod tests {
         let idx = Index::new(b.finish());
         let gen = idx.load();
         let ids: Vec<u32> = (0..gen.len() as u32).collect();
-        let text_only = candidates(&gen, ids.clone(), false);
+        let opts = ContentOptions::default();
+        let text_only = candidates(&gen, ids.clone(), false, &opts);
         assert_eq!(
             text_only.len(),
             4,
             "folders and the .bin file are not candidates: {text_only:?}"
         );
         assert!(
-            !candidates(&gen, ids.clone(), true)
+            !candidates(&gen, ids.clone(), true, &opts)
                 .iter()
                 .any(|&g| &*gen.name(g) == "cloud.txt"),
             "files that are not on this PC are not read"
         );
         let job = ContentJob::start(
             gen.clone(),
-            candidates(&gen, ids, true),
+            candidates(&gen, ids.clone(), true, &opts),
             &["needle".to_string()],
+            MAX_BYTES,
         );
         let t = std::time::Instant::now();
         while !job.progress().finished && t.elapsed().as_secs() < 10 {
@@ -578,8 +612,38 @@ mod tests {
             gen.clone(),
             (0..gen.len() as u32).collect(),
             &["needle".to_string()],
+            MAX_BYTES,
         );
         job2.cancel();
+        // the options: a smaller size limit drops files, extra extensions add them
+        let small = ContentOptions {
+            max_bytes: 16,
+            ..ContentOptions::default()
+        };
+        let by_size: Vec<String> = candidates(&gen, ids.clone(), true, &small)
+            .iter()
+            .map(|&g| gen.name(g).to_string())
+            .collect();
+        assert!(
+            by_size.iter().all(|n| n != "a.txt"),
+            "a.txt is 17 bytes, over the limit of 16: {by_size:?}"
+        );
+        assert!(
+            candidates(&gen, ids.clone(), false, &opts)
+                .iter()
+                .all(|&g| &*gen.name(g) != "d.bin"),
+            "unknown extensions are not text"
+        );
+        let more = ContentOptions {
+            extra_exts: vec!["bin".into()],
+            ..ContentOptions::default()
+        };
+        assert!(
+            candidates(&gen, ids.clone(), false, &more)
+                .iter()
+                .any(|&g| &*gen.name(g) == "d.bin"),
+            "an extension the user added counts as text"
+        );
         let t = std::time::Instant::now();
         while !job2.progress().finished && t.elapsed().as_secs() < 10 {
             std::thread::sleep(std::time::Duration::from_millis(5));

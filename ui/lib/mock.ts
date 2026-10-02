@@ -223,6 +223,7 @@ export const mock = {
       { atMs: Date.now() - 30_000, text: 'Saved the index' },
     ],
     folderWeights: async (): Promise<[string, number][]> => [
+      ['C:\\Users\\Demo', 612_000],
       ['C:\\Users\\Demo\\AppData', 410_000],
       ['C:\\Users\\Demo\\projects\\web\\node_modules', 182_000],
       ['C:\\Windows\\WinSxS', 96_000],
@@ -253,7 +254,7 @@ export const mock = {
     trashDuplicates: async (_s: number, items: { group: number; file: number }[]): Promise<TrashReply> => ({ trashed: items.length, freed: items.length * 1_000_000, failed: [] }),
     dupReveal: async () => {},
     dupOpen: async () => {},
-    reveal: async () => {},
+    reveal: async (seq: number, pos: number) => void record('reveal', { seq, pos }),
     open: async () => {},
     // quick search bar: the same fake index, a few rows; calls are recorded on window.__quick for the browser tests
     quickSearch: async (query: string, f: SearchFilters): Promise<QuickReply> => {

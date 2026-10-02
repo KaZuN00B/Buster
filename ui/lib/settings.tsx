@@ -1,14 +1,15 @@
 'use client';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, on, type SortKey } from './api';
+import { setDisplay } from './format';
 
 export type CustomType = { id: string; name: string; extensions: string[] };
 /** A program to run on chosen results; `args` is a template with {path}, {name} and {dir}. */
 export type CustomAction = { id: string; name: string; program: string; args: string };
 /** What gets indexed. `include` only counts in `folders` mode; the skip flags map to fixed folder-name rules in the backend. */
-export type Indexing = { mode: 'all' | 'folders'; include: string[]; exclude: string[]; skipSystem: boolean; skipAppData: boolean; skipDev: boolean };
+export type Indexing = { mode: 'all' | 'folders'; include: string[]; exclude: string[]; skipSystem: boolean; skipAppData: boolean; skipDev: boolean; /** more folder or file names to leave out wherever they are */ skipNames: string[] };
 /** `hotkeyTarget`: what the global shortcut opens, the small quick search bar or the main window. */
-export type General = { startWithWindows: boolean; startMinimized: boolean; closeToTray: boolean; hotkey: string; hotkeyTarget: 'quick' | 'window'; showHidden: boolean; rememberSearches: boolean; nativeChanges: boolean; contentSearch: boolean };
+export type General = { startWithWindows: boolean; startMinimized: boolean; closeToTray: boolean; hotkey: string; hotkeyTarget: 'quick' | 'window'; showHidden: boolean; rememberSearches: boolean; nativeChanges: boolean; contentSearch: boolean; /** largest file a search inside files reads, in MB */ contentMaxMb: number; /** extra extensions read as text */ contentExts: string[]; /** also search inside caches, package folders and system folders */ contentNoise: boolean };
 /** A saved search is one piece of text: the words and the filters (`report kind:pdf modified:7d`). */
 export type SavedSearch = { name: string; query: string };
 export type Settings = {
@@ -23,6 +24,14 @@ export type Settings = {
   hiddenFilters: string[];
   customTypes: CustomType[];
   actions: CustomAction[];
+  /** `binary`: 1 KB is 1024 bytes; `decimal`: 1 kB is 1000 bytes */
+  sizeUnits: 'binary' | 'decimal';
+  /** `full`: date and time; `short`: date only; `relative`: "3 days ago" */
+  dateStyle: 'full' | 'short' | 'relative';
+  /** size of everything in the main window, in percent */
+  uiScale: number;
+  /** what a double click on a result does */
+  doubleClick: 'open' | 'reveal';
   drives: { removable: boolean; network: boolean; excluded: string[] };
   indexing: Indexing;
   general: General;
@@ -34,8 +43,8 @@ export type Settings = {
 };
 
 export const DEFAULT_ACCENT = '#4f46e5';
-export const DEFAULT_INDEXING: Indexing = { mode: 'all', include: [], exclude: [], skipSystem: false, skipAppData: false, skipDev: false };
-export const DEFAULT_GENERAL: General = { startWithWindows: false, startMinimized: false, closeToTray: false, hotkey: '', hotkeyTarget: 'quick', showHidden: true, rememberSearches: true, nativeChanges: false, contentSearch: false };
+export const DEFAULT_INDEXING: Indexing = { mode: 'all', include: [], exclude: [], skipSystem: false, skipAppData: false, skipDev: false, skipNames: [] };
+export const DEFAULT_GENERAL: General = { startWithWindows: false, startMinimized: false, closeToTray: false, hotkey: '', hotkeyTarget: 'quick', showHidden: true, rememberSearches: true, nativeChanges: false, contentSearch: false, contentMaxMb: 2, contentExts: [], contentNoise: false };
 export const DEFAULT_SETTINGS: Settings = {
   version: 1,
   theme: 'system',
@@ -48,6 +57,10 @@ export const DEFAULT_SETTINGS: Settings = {
   hiddenFilters: [],
   customTypes: [],
   actions: [],
+  sizeUnits: 'binary',
+  dateStyle: 'full',
+  uiScale: 100,
+  doubleClick: 'open',
   drives: { removable: true, network: false, excluded: [] },
   indexing: DEFAULT_INDEXING,
   general: DEFAULT_GENERAL,
@@ -116,6 +129,9 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       void sub.then((u) => u());
     };
   }, []);
+
+  // sizes and dates are formatted while rendering, so the choice has to be in place before the children render
+  if (settings) setDisplay(settings);
 
   useEffect(() => {
     if (!settings) return;

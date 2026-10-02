@@ -644,7 +644,7 @@ export function SearchScreen({ status }: { status: Status }) {
     picked: picked.size ? picked : sel >= 0 ? new Set([sel]) : picked,
     onSelect: choose,
     onMenu: openMenu,
-    onOpen: (i: number) => act('open', i),
+    onOpen: (i: number) => act(settings.doubleClick === 'reveal' ? 'reveal' : 'open', i),
     onReveal: (i: number) => act('reveal', i),
     onCopy: copy,
     onDrag: doDrag,

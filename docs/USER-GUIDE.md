@@ -228,7 +228,8 @@ Open **Settings → Indexing** (or the wizard's second step).
 - **Everything (recommended)** indexes every file and folder on the drives you included.
 - **Only the folders I choose** indexes just those folders. Use **Add folder…** to pick one with the Windows folder dialog, or the one-click buttons for Documents, Desktop, Downloads, Pictures, Music and Videos. A drive with none of your folders is skipped. Files outside the chosen folders do not appear in any search, the duplicate finder or the file type list.
 - **Skip these** leaves out whole kinds of folders wherever they are: *Windows and program files* (the Windows, Program Files and ProgramData folders at the top of a drive), *App data* (every AppData folder), and *Developer folders* (`node_modules`, `.git`, `__pycache__`, `.cache`). These shrink the index and keep search results free of clutter.
-- **Never index these folders** lists folders to leave out, including everything inside them. It works in both modes, so you can index `D:\Work` but leave out `D:\Work\Archive`.
+- **Never index these folders** lists folders to leave out, including everything inside them. It works in both modes, so you can index `D:\Work` but leave out `D:\Work\Archive`. If you try to leave out a whole drive, a whole user folder, or a folder that holds your Documents, Downloads, Videos and so on, Buster asks first, because everything inside would be missing from every search.
+- **Never index these names** leaves out folders or files with the names you type, wherever they are, ignoring case: `target, .venv, Thumbs.db`.
 
 The rules apply to the first scan and also to changes made later, so a file created in a skipped folder never appears. In Settings the rules are applied with **Apply and re-index**; Buster then rebuilds the index in the background (a few seconds on a fast SSD) and saves it. If you choose "only my folders" you must add at least one folder.
 
@@ -277,11 +278,11 @@ Open **Tools → Settings** (Ctrl + ,). Changes apply immediately, except the fo
 | Tab | What you can change |
 |---|---|
 | Appearance | Theme (system, light, dark), accent color, row density |
-| View | Default view and thumbnail size, preview pane, visible columns, default sort |
+| View | Default view and thumbnail size, preview pane, visible columns, default sort, the size of the text and buttons (80 to 200 %), file sizes in binary (KB, like Explorer) or decimal (kB) units, dates as date and time, date only or relative, and what a double click does (open, or show in Explorer) |
 | File types | Hide built-in filters; create, edit and delete your own types |
 | Indexing | Everything or chosen folders, skip lists, folders to leave out (applied with **Apply and re-index**) |
 | Drives | Which drives are indexed; removable and network drives |
-| General | Start with Windows, start in the tray, keep running in the tray, global shortcut, hidden files |
+| General | Start with Windows, start in the tray, keep running in the tray, global shortcut, remembered searches, search inside files (with the largest file to read, more text file types, and whether to search caches and packages too), rename and delete, hidden files, the background service |
 | Data | Settings file and saved index locations, run the setup wizard, re-index now, reset to defaults |
 
 Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep them next to the program instead (for a USB stick install), create an empty file named `portable.flag` next to `Buster.exe`. You can edit or back up the file; invalid values are replaced by defaults when it is read, and a corrupt file is kept as `settings.json.bad`.
@@ -319,6 +320,8 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 **Windows SmartScreen blocks the installer.** The release is not code-signed yet. Choose *More info*, then *Run anyway*, and compare the file with `SHA256SUMS.txt` on the release page.
 
 **Buster asks for administrator rights every time.** Reading the file table needs them. Install the background service (Settings → General → Background service) to stop being asked, or switch on **Settings → General → Start with Windows** to start it at sign-in without a prompt.
+
+**Nothing, or almost nothing, is indexed, or my large files are missing.** Open Settings → Indexing. A folder under *Never index these folders* (a whole user folder such as `C:\Users\you` holds your Videos, Downloads and Documents), the *Windows and program files* skip, or a chosen-folders list that does not include where the files are, hides everything inside. Remove the folder, press **Apply and re-index**, and Buster rebuilds the index. The status bar's "leaving out ..." link opens the same place, and the search box's "Why isn't a file found?" (Tools menu) names the rule that hides a given file.
 
 **A file or drive is missing.** Open Settings → Drives and check the drive is ticked and, for USB or network drives, that removable or network drives are on. Then try File → Re-index now.
 

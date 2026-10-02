@@ -11,7 +11,9 @@ pub use buster_core::Facets;
 use buster_core::{Builder, Change, ExtStat, Generation, Index, Query, ScopeRules, ScopeState};
 use buster_ntfs::{JournalState, NtfsError, Source, WatchEnd};
 use buster_walk::{DriveInfo, DriveKind};
-pub use content::{read_preview, ContentJob, Hit, Progress, NOT_LOCAL, PREVIEW_BYTES};
+pub use content::{
+    read_preview, ContentJob, ContentOptions, Hit, Progress, MAX_BYTES, NOT_LOCAL, PREVIEW_BYTES,
+};
 use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -1156,6 +1158,9 @@ pub struct Filters {
     pub attr_none: u32,
     /// Texts a file must contain ("search inside files"); the rest of the query narrows which files are read.
     pub content: Vec<String>,
+    /// How a search inside files reads (set by the app from the settings, never taken from the page).
+    #[serde(skip)]
+    pub content_options: ContentOptions,
 }
 
 impl Filters {
@@ -1264,14 +1269,15 @@ impl Session {
             };
             let mut ids = gen.search_first(&files.query(query), usize::MAX);
             // a folder named in the search (in:, a path) is a deliberate choice; otherwise leave caches and packages out
-            if !query.contains(['\\', '/']) {
+            if !f.content_options.noise && !query.contains(['\\', '/']) {
                 ids = gen.without_noise_folders(ids);
             }
             let any_type = f.kinds != 0 || !f.exts.is_empty();
             ContentJob::start(
                 gen.clone(),
-                content::candidates(&gen, ids, any_type),
+                content::candidates(&gen, ids, any_type, &f.content_options),
                 &f.content,
+                f.content_options.max_bytes,
             )
         });
         let mode = match key {

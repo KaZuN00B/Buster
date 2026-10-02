@@ -54,6 +54,24 @@ export function ViewPanel({ s, update, brief }: P & { brief?: boolean }) {
       </Row>
       {!brief && (
         <>
+          <Row label="Size of the text and buttons" hint="Scales the whole main window.">
+            <select className="select" value={s.uiScale} onChange={(e) => update({ uiScale: Number(e.target.value) })} aria-label="Window scale">
+              {[...new Set([80, 90, 100, 110, 125, 150, 175, 200, s.uiScale])].sort((a, b) => a - b).map((v) => (
+                <option key={v} value={v}>
+                  {v}%
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row label="File sizes" hint="Binary counts 1 KB as 1024 bytes, like Explorer. Decimal counts 1 kB as 1000 bytes.">
+            <Seg label="File sizes" value={s.sizeUnits} onChange={(sizeUnits) => update({ sizeUnits })} options={[['binary', 'Binary (KB)'], ['decimal', 'Decimal (kB)']]} />
+          </Row>
+          <Row label="Dates" hint="How the Modified column and the preview show a date.">
+            <Seg label="Dates" value={s.dateStyle} onChange={(dateStyle) => update({ dateStyle })} options={[['full', 'Date and time'], ['short', 'Date'], ['relative', 'Relative']]} />
+          </Row>
+          <Row label="Double click on a result" hint="Enter always opens the file and Ctrl + Enter shows it in Explorer.">
+            <Seg label="Double click" value={s.doubleClick} onChange={(doubleClick) => update({ doubleClick })} options={[['open', 'Open it'], ['reveal', 'Show in Explorer']]} />
+          </Row>
           <Row label="Columns" hint="Name is always shown.">
             <div className="checks">
               {(['path', 'size', 'modified'] as const).map((c) => (
@@ -90,12 +108,66 @@ export function useKnownFolders(): [string, string][] {
   return f;
 }
 
+/** Why leaving `path` out would hide most of what people search for (a whole drive, a user folder, or a folder that holds Documents, Downloads and so on), or null. */
+export function riskyExclude(path: string, known: [string, string][]): string | null {
+  const bs = String.fromCharCode(92);
+  const norm = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase();
+  const p = norm(path);
+  if (/^[a-z]:$/.test(p)) return 'a whole drive';
+  const parts = p.split(bs);
+  if (parts.length === 2 && parts[1] === 'users') return 'every user folder';
+  if (parts.length === 3 && parts[1] === 'users') return 'a whole user folder';
+  const hit = known.find(([, k]) => norm(k) === p || norm(k).startsWith(p + bs));
+  return hit ? `a folder that holds ${hit[0]}` : null;
+}
+
+/** Asks before a folder that holds your own files is left out of the index (one careless click could hide all of them). */
+function RiskyExcludeBox({ path, why, onYes, onNo }: { path: string; why: string; onYes: () => void; onNo: () => void }) {
+  return (
+    <div className="scrim" role="presentation">
+      <div className="modal glass" role="alertdialog" aria-modal="true" aria-label="Leave this folder out?">
+        <div className="mhead">
+          <h2>Leave this folder out?</h2>
+        </div>
+        <div className="mbody">
+          <p>
+            <code>{path}</code> is {why}. If you leave it out, Buster will not find any file inside it: your videos, downloads and documents may be missing from every search.
+          </p>
+          <div className="sbtns end">
+            <button className="btn small" autoFocus onClick={onNo}>
+              Keep it indexed
+            </button>
+            <button className="btn small danger" onClick={onYes}>
+              Leave it out anyway
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** What to index: everything or chosen folders, built-in skips, and folders to leave out. Edits a value, not Settings, so callers decide when to apply. */
 export function IndexingPanel({ value, onChange }: { value: Indexing; onChange: (i: Indexing) => void }) {
   const set = (p: Partial<Indexing>) => onChange({ ...value, ...p });
   const known = useKnownFolders();
+  const [ask, setAsk] = useState<{ path: string; why: string; next: string[] } | null>(null);
+  const setExclude = (exclude: string[]) => {
+    const added = exclude.find((p) => !value.exclude.includes(p));
+    const why = added ? riskyExclude(added, known) : null;
+    if (added && why) setAsk({ path: added, why, next: exclude });
+    else set({ exclude });
+  };
   return (
     <>
+      {ask && (
+        <RiskyExcludeBox
+          path={ask.path}
+          why={ask.why}
+          onNo={() => setAsk(null)}
+          onYes={() => (set({ exclude: ask.next }), setAsk(null))}
+        />
+      )}
       <div className="choices" role="radiogroup" aria-label="What to index">
         <Choice on={value.mode === 'all'} onSelect={() => set({ mode: 'all' })} title="Everything (recommended)" text="Every file and folder on your drives, so a search finds anything." />
         <Choice on={value.mode === 'folders'} onSelect={() => set({ mode: 'folders' })} title="Only the folders I choose" text="Smaller and faster. Files outside these folders do not show up in searches." />
@@ -114,7 +186,19 @@ export function IndexingPanel({ value, onChange }: { value: Indexing; onChange: 
       </div>
       <div className="fgroup">
         <div className="slabel">Never index these folders</div>
-        <FolderList title="Choose a folder to leave out" folders={value.exclude} onChange={(exclude) => set({ exclude })} empty="None." />
+        <FolderList title="Choose a folder to leave out" folders={value.exclude} onChange={setExclude} empty="None." />
+      </div>
+      <div className="fgroup">
+        <div className="slabel">Never index these names</div>
+        <p className="shint">Folders or files with these names are left out wherever they are, ignoring case. Separate them with commas, for example: target, .venv, Thumbs.db</p>
+        <input
+          className="tin"
+          style={{ width: '100%' }}
+          defaultValue={value.skipNames.join(', ')}
+          onBlur={(e) => set({ skipNames: e.target.value.split(/[,;]+/).map((x) => x.trim()).filter(Boolean) })}
+          placeholder="target, .venv, Thumbs.db"
+          aria-label="Names to leave out"
+        />
       </div>
     </>
   );
@@ -287,6 +371,31 @@ export function GeneralPanel({ s, update, live }: P & { live: boolean }) {
       <Row label="Search inside files" hint="Lets you type content:word to find text and code files that contain it. Buster reads the files from the disk while the search runs, so it takes seconds, not milliseconds; nothing is stored. Narrow it with other words or filters (content:invoice kind:code in:projects) to make it faster.">
         <Switch on={g.contentSearch} onChange={(contentSearch) => void change({ contentSearch })} label="Search inside files" />
       </Row>
+      {g.contentSearch && (
+        <>
+          <Row label="Largest file to read" hint="Files bigger than this are skipped by a search inside files. Bigger limits find more but take longer and use more memory.">
+            <select className="select" value={g.contentMaxMb} onChange={(e) => void change({ contentMaxMb: Number(e.target.value) })} aria-label="Largest file to read">
+              {[...new Set([1, 2, 5, 10, 25, 64, g.contentMaxMb])].sort((a, b) => a - b).map((v) => (
+                <option key={v} value={v}>
+                  {v} MB
+                </option>
+              ))}
+            </select>
+          </Row>
+          <Row label="More text file types" hint="Extensions to read as text in addition to code, text and the usual ones, for example: log, cfg, ini">
+            <input
+              className="tin"
+              defaultValue={g.contentExts.join(', ')}
+              onBlur={(e) => void change({ contentExts: e.target.value.split(/[\s,;]+/).filter(Boolean) })}
+              placeholder="log, cfg, ini"
+              aria-label="More text file types"
+            />
+          </Row>
+          <Row label="Also search caches and packages" hint="Search inside node_modules, caches, AppData and system folders as well. Slower, and finds a lot of noise.">
+            <Switch on={g.contentNoise} onChange={(contentNoise) => void change({ contentNoise })} label="Also search caches and packages" />
+          </Row>
+        </>
+      )}
       <Row label="Rename and delete files" hint="Adds Rename (F2) and Delete (Ctrl+Delete, to the Recycle Bin, after you confirm) to the right-click menu of results, and stops the Windows menu hiding Delete, Cut, Rename and Create shortcut. Off by default: Buster never changes your files unless you turn this on.">
         <Switch on={g.nativeChanges} onChange={(nativeChanges) => void change({ nativeChanges })} label="Rename and delete files" />
       </Row>
@@ -302,12 +411,20 @@ export function GeneralPanel({ s, update, live }: P & { live: boolean }) {
 /** The biggest folders of the index, each with a one-click "Leave out". */
 export function WeightMap({ excluded, onExclude }: { excluded: string[]; onExclude: (path: string) => void }) {
   const [rows, setRows] = useState<[string, number][] | null>(null);
+  const known = useKnownFolders();
+  const [ask, setAsk] = useState<{ path: string; why: string } | null>(null);
+  const leaveOut = (p: string) => {
+    const why = riskyExclude(p, known);
+    if (why) setAsk({ path: p, why });
+    else onExclude(p);
+  };
   const [busy, setBusy] = useState(false);
   const load = () => (setBusy(true), api.folderWeights().then((r) => (setRows(r), setBusy(false))));
   const lower = excluded.map((e) => e.toLowerCase());
   const covered = (p: string) => lower.some((e) => p.toLowerCase() === e || p.toLowerCase().startsWith(e + '\\'));
   return (
     <div className="fgroup">
+      {ask && <RiskyExcludeBox path={ask.path} why={ask.why} onNo={() => setAsk(null)} onYes={() => (onExclude(ask.path), setAsk(null))} />}
       <div className="slabel">What fills the index</div>
       {rows === null ? (
         <button className="btn small ghost" disabled={busy} onClick={load}>
@@ -322,7 +439,7 @@ export function WeightMap({ excluded, onExclude }: { excluded: string[]; onExclu
               {covered(p) ? (
                 <span className="shint">left out</span>
               ) : (
-                <button className="link" onClick={() => onExclude(p)}>
+                <button className="link" onClick={() => leaveOut(p)}>
                   Leave out
                 </button>
               )}

@@ -17,6 +17,10 @@ fs.writeFileSync(`${K}/qa_r_folder/inside.txt`, 'in');
 for (let i = 0; i < 12; i++) fs.writeFileSync(`${K}/qa_r_many_${i}.txt`, 'm');
 
 fs.writeFileSync(`${K}/qa_r_content.txt`, 'alpha\nbeta\ngamma NEEDLE one\nNeedle two\nend\n');
+fs.writeFileSync(`${K}/qa_r_bigtext.txt`, 'x'.repeat(3 * 1024 * 1024) + ' needle at the end');
+fs.writeFileSync(`${K}/qa_r_notes.zzq`, 'a needle in an odd extension');
+fs.mkdirSync(`${K}/qa_r_skipme`);
+fs.writeFileSync(`${K}/qa_r_skipme/qa_r_hidden_by_name.txt`, 'hidden by name');
 fs.writeFileSync(`${K}/qa_r_prev.txt`, 'first line\nsecond line with needle\n');
 fs.writeFileSync(`${K}/qa_r_prev.bin`, Buffer.concat([Buffer.from('MZ'), Buffer.from([0, 0, 0]), Buffer.from('text after nul')]));
 fs.writeFileSync(`${K}/qa_r_prev_big.log`, 'x'.repeat(200000));
@@ -135,6 +139,44 @@ check('{line} in an action is the line of the match', r.ok === 1 && ln === '3', 
 r = await inv(page, 'run_action', { seq: (await search(page, 'qa_r_content')).seq, positions: [0], id: 'act2' });
 await sleep(1500);
 check('and 1 for a search that is not inside files', r.ok === 1 && fs.readFileSync(`${K}/line.txt`, 'utf8').trim() === '1', JSON.stringify(r));
+
+// settings that change what is read and what is indexed
+await setGeneral(page, { contentSearch: true, contentMaxMb: 1, contentExts: ['zzq'] });
+const content = async (q, words) => {
+  const r = await search(page, q + ' ' + bs + 'keep', { content: words });
+  let rows = [];
+  for (let i = 0; i < 60; i++) {
+    await sleep(250);
+    rows = (await inv(page, 'search_page', { seq: r.seq, offset: 0, limit: 50 })).ok ?? [];
+    const prog = await page.evaluate(() => 0);
+    if (i > 8) break; // the files are small: a couple of seconds is plenty
+  }
+  return rows.map((x) => x.name);
+};
+let found = await content('qa_r_bigtext', ['needle']);
+check('a file over the size limit (1 MB here) is not read', !found.includes('qa_r_bigtext.txt'), JSON.stringify(found));
+await setGeneral(page, { contentMaxMb: 5 });
+found = await content('qa_r_bigtext', ['needle']);
+check('after raising the limit to 5 MB it is read and found', found.includes('qa_r_bigtext.txt'), JSON.stringify(found));
+found = await content('qa_r_notes', ['needle']);
+check('an extension the user added (zzq) counts as text', found.includes('qa_r_notes.zzq'), JSON.stringify(found));
+await setGeneral(page, { contentExts: [] });
+found = await content('qa_r_notes', ['needle']);
+check('and without it the file is not read', !found.includes('qa_r_notes.zzq'), JSON.stringify(found));
+// bad values come back cleaned (this also starts the re-index for the names to leave out)
+const s1 = (await inv(page, 'set_settings', { settings: { ...(await inv(page, 'get_settings')).ok, uiScale: 5000, sizeUnits: 'pounds', dateStyle: 'x', doubleClick: 'boom', general: { ...(await inv(page, 'get_settings')).ok.general, contentMaxMb: 0, contentExts: [' .ZZQ ', 'bad ext'], contentNoise: false }, indexing: { ...(await inv(page, 'get_settings')).ok.indexing, skipNames: [' qa_r_skipme ', 'a/b'] } } })).ok;
+check('settings with bad values come back cleaned', s1?.uiScale === 200 && s1.sizeUnits === 'binary' && s1.dateStyle === 'full' && s1.doubleClick === 'open' && s1.general.contentMaxMb === 1 && JSON.stringify(s1.general.contentExts) === '["zzq"]' && JSON.stringify(s1.indexing.skipNames) === '["qa_r_skipme"]', JSON.stringify([s1?.uiScale, s1?.sizeUnits, s1?.general?.contentMaxMb, s1?.general?.contentExts, s1?.indexing?.skipNames]));
+// names to leave out: the index is rebuilt without them
+const t0 = Date.now();
+let gone = false;
+for (let i = 0; i < 120 && !gone; i++) {
+  await sleep(500);
+  const st = (await inv(page, 'get_status')).ok?.state;
+  if (st !== 'ready') continue;
+  const r = await search(page, 'qa_r_skipme');
+  gone = r.rows.length === 0 && (await search(page, 'qa_r_hidden_by_name')).rows.length === 0;
+}
+check('a folder named in "never index these names" is left out of the index', gone, `${Date.now() - t0} ms`);
 
 await browser.disconnect();
 killAll();

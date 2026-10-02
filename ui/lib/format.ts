@@ -1,20 +1,38 @@
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
+const UNITS_DECIMAL = ['B', 'kB', 'MB', 'GB', 'TB'];
+
+/** How sizes and dates are shown: set from the settings, read while rendering. */
+let display = { sizeUnits: 'binary', dateStyle: 'full' };
+export function setDisplay(d: { sizeUnits?: string; dateStyle?: string }) {
+  display = { sizeUnits: d.sizeUnits ?? display.sizeUnits, dateStyle: d.dateStyle ?? display.dateStyle };
+}
 
 export function formatSize(n: number): string {
-  if (n < 1024) return `${n} B`;
+  const base = display.sizeUnits === 'decimal' ? 1000 : 1024;
+  const units = display.sizeUnits === 'decimal' ? UNITS_DECIMAL : UNITS;
+  if (n < base) return `${n} B`;
   let i = 0;
   let v = n;
-  while (v >= 1024 && i < UNITS.length - 1) {
-    v /= 1024;
+  while (v >= base && i < units.length - 1) {
+    v /= base;
     i++;
   }
-  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${UNITS[i]}`;
+  return `${v >= 100 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
 const dateFmt = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
+const dayFmt = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+/** The full date and time, whatever the setting says. */
+const formatFull = (ms: number) => (ms > 0 ? dateFmt.format(new Date(ms)) : '');
+
+/** A date as the settings ask: full, date only, or relative. */
 export function formatDate(ms: number): string {
-  return ms > 0 ? dateFmt.format(new Date(ms)) : '';
+  if (ms <= 0) return '';
+  if (display.dateStyle === 'short') return dayFmt.format(new Date(ms));
+  if (display.dateStyle === 'relative') return formatAgo(ms);
+  return formatFull(ms);
 }
 
 export const formatInt = (n: number) => n.toLocaleString();
@@ -23,7 +41,7 @@ export const formatInt = (n: number) => n.toLocaleString();
 export function formatAgo(ms: number, now = Date.now()): string {
   if (ms <= 0) return '';
   const s = (now - ms) / 1000;
-  if (s < 0 || s >= 30 * 86400) return formatDate(ms);
+  if (s < 0 || s >= 30 * 86400) return formatFull(ms);
   if (s < 60) return 'just now';
   const [n, unit] = s < 3600 ? [Math.floor(s / 60), 'min'] : s < 86400 ? [Math.floor(s / 3600), 'hour'] : [Math.floor(s / 86400), 'day'];
   return `${n} ${unit}${unit !== 'min' && n !== 1 ? 's' : ''} ago`;
