@@ -97,6 +97,10 @@ On a scratch NTFS volume (see the scratch disk section above), as administrator:
 
 `ui/realapp/service.mjs` (see `ui/realapp/README.md`) installs the real service for a throwaway copy and checks the window running without administrator rights: it asks for permission, notices the service and indexes through it without a restart, follows creates, renames and deletes, survives `sc stop` and `sc start`, and installs and removes the service from the window. Start the unprivileged copy with `RESTRICTED_EXE` set to the `run_restricted` example (it removes the Administrators group and privileges from the token, which also works on a PC where UAC is off); on a PC with UAC on the script uses `explorer.exe` instead. The script deletes the service when it ends.
 
+## Screenshots for the README
+
+The pictures in `docs/screenshots` are regenerated, never edited by hand, and show only generated demo data. `ui/realapp/make-demo.py` (needs Pillow: `pip install pillow`) writes the demo folder C:\BusterDemo of gradient photos, small PDFs, copies for the duplicate finder and some text and code files. `ui/realapp/screenshots.mjs` then takes the pictures that need the real app (thumbnails, content search with the text preview, the right-click menu, the quick bar, duplicates, Settings with the background service) with the debug-port build described in `ui/realapp/README.md`, indexing only the demo folder. `ui/browser/screenshots.mjs` takes the settings screens from the mock backend: `npm run test:browser -- screenshots.mjs`. Look at every picture before committing it, and delete the demo folder afterwards.
+
 ## Browser tests of the UI
 
 `npm run test:browser` (in `ui`, after `npm run build`) serves `ui/out` and runs every `ui/browser/*.test.mjs` in headless Chrome against the mock backend, one file at a time, and prints `ok` or `FAIL` per check. CI runs it on every push. `npm run test:browser -- preview` runs only the files whose name contains `preview`. Set `CHROME_PATH` if Chrome is not in its usual place. New tests start with `const { page, check, finish } = await open()` from `lib.mjs` and end with `await finish()`.

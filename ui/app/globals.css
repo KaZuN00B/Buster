@@ -693,10 +693,14 @@ button {
   flex: 1;
   min-height: 0;
 }
+.modal.tall .mbody {
+  padding-top: 0;
+}
 .modal.tall .tabs {
   position: sticky;
-  top: 0;
+  top: -2px; /* covers the sliver of scrolled content that rounding can leave above the tabs */
   z-index: 2;
+  padding-top: 6px;
   background: var(--surface);
 }
 .mhead {

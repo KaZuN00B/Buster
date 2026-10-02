@@ -24,7 +24,8 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 const only = process.argv[2];
-const tests = fs.readdirSync(here).filter((f) => f.endsWith('.test.mjs') && (!only || f.includes(only))).sort();
+// `npm run test:browser -- name` runs the test files whose name contains it; a name ending in .mjs runs that file (screenshots.mjs)
+const tests = only?.endsWith('.mjs') ? [only] : fs.readdirSync(here).filter((f) => f.endsWith('.test.mjs') && (!only || f.includes(only))).sort();
 let failed = 0;
 for (const t of tests) {
   console.log(`\n== ${t}`);

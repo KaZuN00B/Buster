@@ -50,19 +50,31 @@
 
 ## Screenshots
 
-| PDF thumbnails | Details list |
+| Photos, with the preview pane | PDF thumbnails |
 |---|---|
-| ![PDF filter with thumbnails](docs/screenshots/pdf.png) | ![Details list view](docs/screenshots/list.png) |
+| ![Thumbnail grid of photos with the preview pane](docs/screenshots/grid.png) | ![PDF filter with thumbnails](docs/screenshots/pdf.png) |
 
-| Duplicate finder | Settings |
+| Details list with typed filters | Search inside files, with a text preview |
 |---|---|
-| ![Duplicate finder](docs/screenshots/duplicates.png) | ![Settings and drives](docs/screenshots/drives.png) |
+| ![Details list with typed filter chips](docs/screenshots/list.png) | ![Search inside files: matching lines in the list and the text with the words marked](docs/screenshots/content.png) |
 
-| First-run setup | Settings > Indexing |
+| Right-click menu | Quick search bar |
+|---|---|
+| ![Right-click menu with Pin, the Windows menu, your own action, Rename and Delete](docs/screenshots/menu.png) | ![The quick search bar](docs/screenshots/quick.png) |
+
+| Duplicate finder | Settings: background service |
+|---|---|
+| ![Duplicate finder](docs/screenshots/duplicates.png) | ![Settings, General, with the background service](docs/screenshots/service.png) |
+
+| Settings: drives | Settings: your own actions |
+|---|---|
+| ![Settings and drives](docs/screenshots/drives.png) | ![Custom actions](docs/screenshots/actions.png) |
+
+| First-run setup | Settings: indexing |
 |---|---|
 | ![First-run setup wizard](docs/screenshots/setup.png) | ![Indexing settings](docs/screenshots/indexing.png) |
 
-The screenshots use generated sample files and demo data, not real user data.
+The screenshots use generated sample files and demo data, not real user data. They were taken with Buster 0.6.0 plus the changes after it, by `ui/realapp/screenshots.mjs` (the real app on a generated demo folder) and `ui/browser/screenshots.mjs` (the mock backend, for the settings screens); see [docs/TESTING.md](docs/TESTING.md).
 
 ## Install
 
