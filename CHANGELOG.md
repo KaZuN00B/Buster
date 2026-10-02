@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-10-02
+
 ### Added
 - **More settings.** Settings, View: the size of the text and buttons (80 to 200 %), file sizes in binary (KB) or decimal (kB) units, dates as date and time, date only or relative, and what a double click does (open, or show in Explorer). Settings, Indexing: "Never index these names" (folders or files such as `target`, `.venv`, `Thumbs.db`, anywhere). Settings, General, with Search inside files on: the largest file to read (1 to 64 MB, was fixed at 2 MB), more file extensions to read as text, and whether to search caches, packages and system folders too.
 
@@ -147,7 +149,8 @@ First public preview.
 - The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
 - Drives other than fixed NTFS are walked, not read from a file table, so very large ones index more slowly.
 
-[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/KaZuN00B/Buster/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/KaZuN00B/Buster/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/KaZuN00B/Buster/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/KaZuN00B/Buster/compare/v0.4.0...v0.5.0

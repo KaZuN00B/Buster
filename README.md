@@ -16,7 +16,7 @@
 
 ![Buster showing a thumbnail grid of search results](docs/screenshots/grid.png)
 
-> **Status: preview (latest release v0.6.1).** Buster works, is fast and is used daily, but it is young software and the builds are unsigned. See [what is and is not done](#status-and-roadmap) before relying on it.
+> **Status: preview (latest release v0.6.2).** Buster works, is fast and is used daily, but it is young software and the builds are unsigned. See [what is and is not done](#status-and-roadmap) before relying on it.
 >
 > **Docs:** [User guide](docs/USER-GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Measured results](docs/RESULTS.md) · [Testing](docs/TESTING.md) · [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md)
 
