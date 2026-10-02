@@ -8,7 +8,7 @@ Thanks for your interest. Buster is a small project; clear bug reports, focused 
 - For anything larger than a bug fix, open an issue first so we can agree on the approach. The design decisions live in [docs/ADR-0001-architecture.md](docs/ADR-0001-architecture.md); please read the relevant section before proposing changes to the index, privilege model or IPC.
 - Performance claims need numbers. If you say a change is faster, include what you measured, on what hardware, and how.
 - Never commit file listings, screenshots or logs containing personal data. Use generated sample files or the mock backend for screenshots.
-- Anything that deletes, moves or changes user files needs extra care: keep the safety rules in `trash_duplicates` intact, test on scratch folders only, and describe the failure modes in the pull request.
+- Anything that deletes, moves or changes user files (the duplicate finder, Rename and Delete in `changes.rs`, moves by drag) needs extra care: keep their safety rules intact (confirmation, Recycle Bin, never overwrite, off unless the user allowed it), test on scratch folders only, and describe the failure modes in the pull request.
 
 ## Development setup
 
@@ -36,10 +36,10 @@ Low on memory? Use `set CARGO_BUILD_JOBS=2`; building the `windows` crate can ex
 ```powershell
 cargo fmt --all -- --check
 cargo test --workspace --release
-cd ui; npm run typecheck; npm run build
+cd ui; npm run typecheck; npm test; npm run build; npm run test:browser
 ```
 
-CI runs the same checks on Windows. Changes to `buster-ntfs` should also be run against a real volume (elevated), and changes to `buster-walk` or drive handling against a virtual disk (see [docs/TESTING.md](docs/TESTING.md)):
+CI runs the same checks on Windows (the browser tests need Chrome; set `CHROME_PATH` if it is not in its usual place). Changes to what the real app does (rename, delete, actions, drag-out, the background service) should also run the scripts in `ui/realapp` (see its README); they use real input. Changes to `buster-ntfs` should also be run against a real volume (elevated), and changes to `buster-walk` or drive handling against a virtual disk (see [docs/TESTING.md](docs/TESTING.md)):
 
 ```powershell
 cargo run --release -p buster-ntfs --example verify -- C

@@ -6,7 +6,7 @@ Buster is in early preview. Only the latest release receives fixes.
 
 | Version | Supported |
 |---|---|
-| Latest release | yes |
+| Latest release (currently 0.6.x) | yes |
 | Older releases | no |
 
 ## Reporting a vulnerability

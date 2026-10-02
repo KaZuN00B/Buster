@@ -26,10 +26,10 @@ The app is one Windows process (the Tauri shell with the engine inside) plus the
 | Crate | Responsibility |
 |---|---|
 | `buster-core` | The index: record columns, name arenas, queries (text, path, type, size, date, hidden), live overlay, file kinds, extension catalog, duplicate detection, folder rules (`ScopeRules`), snapshot serialization. Platform independent; the only I/O is reading and writing a stream. |
-| `buster-ntfs` | Raw-volume MFT parser and bulk scanner, USN journal reader, journal creation, privilege detection (`Volume`, `is_elevated`). |
+| `buster-ntfs` | Raw-volume MFT parser and bulk scanner, USN journal reader, journal creation, privilege detection (`Volume`, `is_elevated`), and the optional background service: `service` (pipe server and Windows service wrapper), `remote` (client and `Source`), `wire` (messages). |
 | `buster-walk` | `scan` (parallel breadth-first walk), `Tree::resync_dir` (diff a directory against the index), `watch` (change notifications), `drives` (what is plugged in). |
 | `buster-engine` | Waits for first-run setup, loads and saves the index file, chooses a method per drive, runs scans and watchers (resuming NTFS volumes from their saved journal position), handles hot-plug and re-baselining, applies the folder rules, publishes status and drive lists, and implements search sessions (paging, sorting, filters). |
-| `buster-thumb` | `IShellItemImageFactory` to PNG; the native folder picker and the user's standard folders. |
+| `buster-thumb` | `IShellItemImageFactory` to PNG; the native folder picker and the user's standard folders; the Explorer context menu (`shellmenu`); drag-out of files (`dragout`). |
 | `src-tauri` | Tauri commands and events, native menu, settings file, sign-in task, global shortcut, tray, thumbnail worker pool and `bthumb://` protocol, duplicate sessions and the Recycle Bin operation. |
 | `ui` | React UI: virtualized list and grid, dialogs, setup wizard and the option panels it shares with Settings, settings provider, mock backend for browser-only development. |
 
@@ -118,6 +118,8 @@ A search creates a `Session` holding the query, its filters and the ids found so
 | Scan | Text terms, default order | SIMD scan, stops when the page is full |
 | Top-K | Sort by size or date | Collects all matches, then selects the top K lazily, exactly |
 | Full sort | Text terms with name or path order | Collects up to 1M matches and sorts |
+| Ranked | Sort: Best match | Ranks every match, ordered lazily |
+| Content | A `content:` filter | Matches arrive in the order found while background threads read the files |
 
 The exact total is computed on another thread and pushed to the UI as an event.
 
@@ -131,6 +133,10 @@ The exact total is computed on another thread and pushed to the UI as an event.
 - `crates/buster-thumb/src/shellmenu.rs` shows the Explorer menu: one long-lived STA thread owns a hidden window (owner-draw submenus send their messages there, and commands such as Properties need the invoking thread alive), binds an `IShellItemArray` to `IContextMenu` (`BHID_SFUIObject`), removes the verbs delete, cut, rename, paste and link unless `general.nativeChanges`, runs `TrackPopupMenuEx` at the cursor and calls `InvokeCommand`. The `shell_menu` command takes result positions, never paths.
 - `crates/buster-engine/src/content.rs` is the opt-in "search inside files": no content index. `Session::new` runs the name, type, size and date part of the query, keeps files (no folders, 0 < size <= 2 MB, text kinds unless the query names a type, nothing under `Generation::without_noise_folders` unless the query contains a path) and hands them to a `ContentJob`, which reads them on a 4-thread rayon pool and lower-cases and memmem-searches each file (UTF-8 or BOM-marked UTF-16; a NUL in the first 4 KB means binary). The session is in `Mode::Content`: `sync()` appends matches in the order found, so row positions never change. The app polls the job every 250 ms and emits `content-progress`, then `search-count`; a replaced session cancels its job in `Drop`; `stop_content` cancels the current one. A trigram index would make it instant but costs disk, indexing time and upkeep; this is the part to revisit if reading proves too slow.
 - `src-tauri/src/library.rs` keeps pinned paths and recently opened paths in `library.json` (written atomically, cleaned on load: drive-letter paths only, capped at 100 and 30). `pin_selection` takes paths from the backend search session like the copy commands; `library_open` and `library_unpin` take a position in the backend's own list. `open_item` and the quick bar's open call `library::note_opened`, which records only while "Remember my searches" is on.
+- `src-tauri/src/changes.rs` is the opt-in rename and delete (`general.nativeChanges`, the same switch that unhides Delete and Rename in the Windows menu): paths come from the search session, a rename stays in the item's folder, rejects names Windows does not allow and never replaces an existing item, and a delete (at most 200 items) uses the duplicate finder's Recycle Bin call. `actions.rs` runs the user's own programs: the page names an action id and list positions, the backend splits the argument template first and fills `{path}`, `{name}`, `{dir}` and `{line}` into each argument afterwards (so a path with spaces stays one argument), once per file, at most ten files.
+- `drag_out` hands the chosen rows to `buster-thumb::drag_files` on the main thread (OLE needs it): the shell's own data object (`BHID_DataObject`) and `DoDragDrop` with copy and link, and move only when changes are allowed. The page cancels the browser's own drag in `dragstart` and calls it.
+- `preview_text` returns the first 64 KB of a text file (`buster-engine::read_preview`); folders, binary files and cloud placeholders (`NOT_LOCAL` attributes) return nothing. The same attribute check keeps search inside files from downloading cloud-only files.
+- `src-tauri/src/service.rs` installs and removes the background service through `sc.exe` and an elevated copy of the program (`--service-install`, `--service-remove`); the service itself is `buster.exe --service`.
 - Thumbnails are served by the custom `bthumb://` protocol into ordinary `<img>` tags. A pool of four worker threads handles requests newest first, drops requests whose search is gone, and keeps up to 160 MB of PNGs in an LRU cache.
 - The Tauri capability set is minimal: events and app info. No filesystem, shell or HTTP plugin is exposed to the page.
 
@@ -148,7 +154,7 @@ The wizard and the Settings tabs share one set of option panels (`ui/app/prefs.t
 
 ## Known design limits
 
-- The saved index is a full rewrite (about 0.8 s for 159 MB); incremental saving and the service split are the next structural steps ([roadmap](ROADMAP.md)).
+- The saved index is a full rewrite (about 0.8 s for 159 MB); incremental saving is a next structural step, and the service does not yet hold the index while no window is open ([roadmap](ROADMAP.md)).
 - Walked drives are re-walked on every start; they have no journal to replay.
 - The worst-case substring scan is memory-bandwidth bound: p95 about 6 ms at 5M records and about 11.5 ms at 10M (synthetic names).
 - Walked drives have synthetic file ids, so a rename of a file appears as remove plus add.

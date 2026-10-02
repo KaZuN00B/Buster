@@ -304,6 +304,9 @@ Settings are saved as plain JSON in `%APPDATA%\Buster\settings.json`. To keep th
 | Ctrl + F | Focus the search box |
 | Ctrl + scroll, Ctrl + / − / 0 | Resize thumbnails |
 | Ctrl + P | Preview pane |
+| F2 | Rename the chosen result (only with Settings, General, Rename and delete files on) |
+| Ctrl + Delete | Move the chosen results to the Recycle Bin after a confirmation (same setting) |
+| Shift + F10 or the Menu key | The Windows menu for the chosen results |
 | Ctrl + D | Find duplicates |
 | Ctrl + T | File types |
 | Ctrl + , | Settings |
