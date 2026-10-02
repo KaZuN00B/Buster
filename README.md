@@ -16,7 +16,7 @@
 
 ![Buster showing a thumbnail grid of search results](docs/screenshots/grid.png)
 
-> **Status: preview (latest release v0.6.0).** Buster works, is fast and is used daily, but it is young software and the builds are unsigned. See [what is and is not done](#status-and-roadmap) before relying on it.
+> **Status: preview (latest release v0.6.1).** Buster works, is fast and is used daily, but it is young software and the builds are unsigned. See [what is and is not done](#status-and-roadmap) before relying on it.
 >
 > **Docs:** [User guide](docs/USER-GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Measured results](docs/RESULTS.md) · [Testing](docs/TESTING.md) · [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md)
 
@@ -74,7 +74,7 @@
 |---|---|
 | ![First-run setup wizard](docs/screenshots/setup.png) | ![Indexing settings](docs/screenshots/indexing.png) |
 
-The screenshots use generated sample files and demo data, not real user data. They were taken with Buster 0.6.0 plus the changes after it, by `ui/realapp/screenshots.mjs` (the real app on a generated demo folder) and `ui/browser/screenshots.mjs` (the mock backend, for the settings screens); see [docs/TESTING.md](docs/TESTING.md).
+The screenshots were taken with Buster 0.6.1, by `ui/realapp/screenshots.mjs` (the real app on a generated demo folder) and `ui/browser/screenshots.mjs` (the mock backend, for the settings screens); see [docs/TESTING.md](docs/TESTING.md).
 
 ## Install
 

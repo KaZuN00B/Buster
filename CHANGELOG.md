@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-10-02
+
 ### Added
 - **Text preview.** With the preview pane on, a text or code file shows its first 64 KB as text (UTF-8, or UTF-16 with a byte-order mark; files that look binary keep their icon). After a content search the searched words are marked and the first match is scrolled into view. Moving through the list quickly reads only the file where you stop.
 
@@ -13,6 +15,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 - Search inside files no longer reads files that are only in the cloud (OneDrive and similar placeholders): reading one would have downloaded it. The preview skips them too.
+- The Settings dialog no longer shows a sliver of scrolled text above its tab row.
+
+### Documentation
+- New screenshots for every main screen (grid, PDFs, list, search inside files with the text preview, right-click menu, quick bar, duplicates, background service, drives, actions, setup, indexing), taken from generated demo data by scripts in `ui/realapp` and `ui/browser`. README, architecture, roadmap, contributing and user guide brought up to date.
 
 ## [0.6.0] - 2026-10-01
 
@@ -135,7 +141,8 @@ First public preview.
 - The index is rebuilt on every launch (about 4 to 6 s for 1.4M files).
 - Drives other than fixed NTFS are walked, not read from a file table, so very large ones index more slowly.
 
-[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/KaZuN00B/Buster/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/KaZuN00B/Buster/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/KaZuN00B/Buster/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/KaZuN00B/Buster/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/KaZuN00B/Buster/compare/v0.2.0...v0.4.0
